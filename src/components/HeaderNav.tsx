@@ -190,33 +190,35 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
       </div>
 
       {/* Main Navigation Sub-Bar (PRD Section 46 & 47) */}
-      <nav className="bg-white border-t-2 border-black px-4 sm:px-6 overflow-x-auto">
-        <div className="max-w-7xl mx-auto flex items-center gap-1 sm:gap-2 min-w-max py-1 font-mono text-xs font-black">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => onSelectTab?.(item.id)}
-                className={`px-3 sm:px-4 py-2 border-b-[3px] transition-all cursor-pointer flex items-center gap-1.5 uppercase ${
-                  isActive
-                    ? 'border-black text-black bg-[#FFF8E7]'
-                    : 'border-transparent text-black/60 hover:text-black hover:bg-black/5'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{item.label}</span>
-                {item.badge && (
-                  <span className="bg-[#00E5FF] text-black px-1.5 py-0.2 text-[9px] border border-black uppercase font-black">
-                    {item.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+      {currentUser && (
+        <nav className="bg-white border-t-2 border-black px-4 sm:px-6 overflow-x-auto">
+          <div className="max-w-7xl mx-auto flex items-center gap-1 sm:gap-2 min-w-max py-1 font-mono text-xs font-black">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => onSelectTab?.(item.id)}
+                  className={`px-3 sm:px-4 py-2 border-b-[3px] transition-all cursor-pointer flex items-center gap-1.5 uppercase ${
+                    isActive
+                      ? 'border-black text-black bg-[#FFF8E7]'
+                      : 'border-transparent text-black/60 hover:text-black hover:bg-black/5'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{item.label}</span>
+                  {item.badge && (
+                    <span className="bg-[#00E5FF] text-black px-1.5 py-0.2 text-[9px] border border-black uppercase font-black">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
     </header>
   );
 };

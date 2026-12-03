@@ -91,8 +91,12 @@ const MainAuctionContent: React.FC = () => {
     );
   }
 
-  // 4. Not Logged In: Login Screen
-  if (!currentUser) {
+  // 4. Not Logged In (or disallowed role): Login Screen
+  const isAllowedUser =
+    currentUser &&
+    (currentUser.role === 'admin' || currentUser.role === 'projector' || currentUser.role === 'viewer');
+
+  if (!isAllowedUser) {
     return (
       <div className="min-h-screen bg-[#FFF8E7] flex flex-col relative text-black">
         <BackgroundSpotlight />

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, User, ArrowRight, AlertCircle } from 'lucide-react';
+import { Lock, User, ArrowRight, AlertCircle, Shield, Tv } from 'lucide-react';
 import { useAuction } from '../context/AuctionContext.tsx';
 import { soundEffects } from '../utils/audio.ts';
 
@@ -9,6 +9,12 @@ export const LoginScreen: React.FC = () => {
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const handleSelectRole = (roleUsername: 'admin' | 'projector') => {
+    soundEffects.playClick();
+    setUsername(roleUsername);
+    setErrorMessage(null);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -48,8 +54,55 @@ export const LoginScreen: React.FC = () => {
               ENTER THE ARENA
             </h1>
             <p className="text-xs text-black/70 mt-1 font-mono font-bold">
-              10 Franchises · £500M Starting Purse · 200 Top-flight Players
+              Admin &amp; Projector Screen Access Only
             </p>
+          </div>
+
+          {/* Allowed Login Portals */}
+          <div className="mb-5 grid grid-cols-2 gap-2 font-mono">
+            <button
+              type="button"
+              onClick={() => handleSelectRole('admin')}
+              className={`p-2.5 border-2 border-black text-left transition-all cursor-pointer flex items-center gap-2 ${
+                username.trim().toLowerCase() === 'admin'
+                  ? 'bg-[#FFD600] text-black brutal-shadow-sm'
+                  : 'bg-[#FFF8E7] text-black hover:bg-white'
+              }`}
+            >
+              <div className="w-7 h-7 bg-black text-[#FFD600] flex items-center justify-center flex-shrink-0">
+                <Shield className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] font-heading font-black uppercase leading-tight truncate">
+                  ADMIN
+                </div>
+                <div className="text-[9px] text-black/70 font-bold truncate">
+                  Auctioneer Console
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSelectRole('projector')}
+              className={`p-2.5 border-2 border-black text-left transition-all cursor-pointer flex items-center gap-2 ${
+                username.trim().toLowerCase() === 'projector'
+                  ? 'bg-[#B6FF3B] text-black brutal-shadow-sm'
+                  : 'bg-[#FFF8E7] text-black hover:bg-white'
+              }`}
+            >
+              <div className="w-7 h-7 bg-black text-[#B6FF3B] flex items-center justify-center flex-shrink-0">
+                <Tv className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] font-heading font-black uppercase leading-tight truncate">
+                  PROJECTOR
+                </div>
+                <div className="text-[9px] text-black/70 font-bold truncate">
+                  Big Screen Mode
+                </div>
+              </div>
+            </button>
           </div>
 
           {/* Error Box */}

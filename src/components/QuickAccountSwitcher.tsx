@@ -2,7 +2,6 @@ import React from 'react';
 import { X, Shield, UserCheck, Tv } from 'lucide-react';
 import { useAuction } from '../context/AuctionContext.tsx';
 import { soundEffects } from '../utils/audio.ts';
-import { TeamLogo } from './TeamLogo.tsx';
 
 interface QuickAccountSwitcherProps {
   isOpen: boolean;
@@ -17,7 +16,7 @@ export const QuickAccountSwitcher: React.FC<QuickAccountSwitcherProps> = ({
   onSelectViewer,
   isViewerMode = false,
 }) => {
-  const { state, currentUser, login } = useAuction();
+  const { currentUser, login } = useAuction();
 
   if (!isOpen) return null;
 
@@ -26,8 +25,6 @@ export const QuickAccountSwitcher: React.FC<QuickAccountSwitcherProps> = ({
     await login(username, pass);
     onClose();
   };
-
-  const teams = state?.teams || [];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 animate-fadeIn font-mono">
@@ -101,59 +98,6 @@ export const QuickAccountSwitcher: React.FC<QuickAccountSwitcherProps> = ({
               {isViewerMode && <UserCheck className="w-4 h-4 text-black" />}
             </button>
           )}
-
-          {/* 10 Teams */}
-          <div className="pt-2">
-            <div className="text-[10px] font-black uppercase text-black/60 pb-1">
-              10 PARTICIPATING FRANCHISES:
-            </div>
-            <div className="space-y-1.5">
-              {teams.map((t) => {
-                const isSelected = currentUser?.teamId === t.id && !isViewerMode;
-                return (
-                  <button
-                    key={t.id}
-                    onClick={() => handleSwitch(t.username, 'password123')}
-                    className={`w-full p-2 border-2 border-black flex items-center justify-between text-left transition-all cursor-pointer ${
-                      isSelected ? 'bg-black text-white' : 'bg-[#FFFDF0] hover:bg-white text-black'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 truncate">
-                      <TeamLogo
-                        logo={t.logo}
-                        name={t.teamName}
-                        size="xs"
-                        className="w-6 h-6 object-contain flex-shrink-0"
-                      />
-                      <div className="truncate">
-                        <div className="text-xs font-heading font-black uppercase truncate">
-                          {t.teamName}
-                        </div>
-                        <div className="text-[9px] opacity-75">
-                          Purse: £{t.remainingBalance}M · Squad: {t.boughtPlayers.length}/15
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 flex-shrink-0">
-                      <span
-                        className={`text-[9px] font-black px-1 border border-black uppercase ${
-                          t.qualificationStatus === 'TOP_4'
-                            ? 'bg-[#3D5AFE] text-white'
-                            : t.qualificationStatus === 'BOTTOM_6'
-                            ? 'bg-[#FF6D00] text-white'
-                            : 'bg-black/10 text-black'
-                        }`}
-                      >
-                        {t.qualificationStatus}
-                      </span>
-                      {isSelected && <UserCheck className="w-3.5 h-3.5 text-[#B6FF3B]" />}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
         </div>
       </div>
     </div>

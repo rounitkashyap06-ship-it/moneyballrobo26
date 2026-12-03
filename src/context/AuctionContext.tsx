@@ -54,6 +54,9 @@ interface AuctionContextType {
   withdrawTransferOffer: (offerId: string) => Promise<{ success: boolean; error?: string }>;
 }
 
+const isAllowedLoginRole = (role?: string): boolean =>
+  role === 'admin' || role === 'projector' || role === 'viewer';
+
 const AuctionContext = createContext<AuctionContextType | null>(null);
 
 export const AuctionProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -61,7 +64,14 @@ export const AuctionProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => {
     try {
       const stored = localStorage.getItem('moneyball_user');
-      return stored ? JSON.parse(stored) : null;
+      const parsed = stored ? JSON.parse(stored) : null;
+      if (parsed && isAllowedLoginRole(parsed.role)) {
+        return parsed;
+      }
+      if (stored) {
+        localStorage.removeItem('moneyball_user');
+      }
+      return null;
     } catch {
       return null;
     }
@@ -377,6 +387,9 @@ export const AuctionProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
       if (!res.ok) {
         return { success: false, error: data.error || 'Login failed' };
+      }
+      if (!isAllowedLoginRole(data.user?.role)) {
+        return { success: false, error: 'Only Admin and Projector Screen logins are allowed.' };
       }
       setCurrentUser(data.user);
       return { success: true };

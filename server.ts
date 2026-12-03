@@ -710,7 +710,12 @@ app.get('/api/state', async (req: Request, res: Response) => {
 
     // Fast path: check auth cache (sub-millisecond login)
     const cached = authCache.get(trimmedUser);
-    if (cached && cached.expiresAt > Date.now() && cached.password === trimmedPass) {
+    if (
+      cached &&
+      cached.expiresAt > Date.now() &&
+      cached.password === trimmedPass &&
+      (cached.user.role === 'admin' || cached.user.role === 'projector')
+    ) {
       return res.json({ success: true, user: cached.user });
     }
 
@@ -729,7 +734,11 @@ app.get('/api/state', async (req: Request, res: Response) => {
           return res.status(500).json({ error: 'Auth service error. Please try again.' });
         }
 
-        if (data && data.password === trimmedPass) {
+        if (data) {
+          if (data.password !== trimmedPass) {
+            return res.status(401).json({ error: 'Invalid username or password.' });
+          }
+
           let authenticatedUser: any;
           if (data.role === 'admin') {
             authenticatedUser = { id: data.id, username: data.username, role: 'admin' };
@@ -742,14 +751,7 @@ app.get('/api/state', async (req: Request, res: Response) => {
               color: data.color || '#B6FF3B',
             };
           } else {
-            authenticatedUser = {
-              id: data.id,
-              username: data.username,
-              role: 'team',
-              teamId: data.team_id,
-              teamName: data.team_name,
-              color: data.color,
-            };
+            return res.status(403).json({ error: 'Only Admin and Projector Screen logins are allowed.' });
           }
 
           // Cache for 5 minutes (300,000ms)
@@ -762,7 +764,24 @@ app.get('/api/state', async (req: Request, res: Response) => {
           return res.json({ success: true, user: authenticatedUser });
         }
 
-        // No matching row or wrong password
+        // Built-in projector fallback if projector row wasn't seeded in Supabase
+        if (trimmedUser === 'projector' && (trimmedPass === 'projector123' || trimmedPass === 'projector')) {
+          const projectorUser = {
+            id: 'user-projector',
+            username: 'projector',
+            role: 'projector',
+            teamName: 'Projector Screen',
+            color: '#B6FF3B',
+          };
+          authCache.set(trimmedUser, {
+            user: projectorUser,
+            password: trimmedPass,
+            expiresAt: Date.now() + 300000,
+          });
+          return res.json({ success: true, user: projectorUser });
+        }
+
+        // No matching row
         return res.status(401).json({ error: 'Invalid username or password.' });
       } catch (err) {
         console.error('[AUTH] Unexpected Supabase error:', err);
@@ -796,22 +815,11 @@ app.get('/api/state', async (req: Request, res: Response) => {
       });
     }
 
-    const team = auctionState.teams.find(
-      (t) => t.username.toLowerCase() === resolvedUser && t.password === trimmedPass
+    const isKnownTeam = auctionState.teams.some(
+      (t) => t.username.toLowerCase() === resolvedUser
     );
-
-    if (team) {
-      return res.json({
-        success: true,
-        user: {
-          id: `user-${team.id}`,
-          username: team.username,
-          role: 'team',
-          teamId: team.id,
-          teamName: team.teamName,
-          color: team.color,
-        },
-      });
+    if (isKnownTeam) {
+      return res.status(403).json({ error: 'Only Admin and Projector Screen logins are allowed.' });
     }
 
     return res.status(401).json({ error: 'Invalid username or password.' });
