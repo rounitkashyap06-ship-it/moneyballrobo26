@@ -10,6 +10,7 @@ import {
   Radio,
   CheckCircle,
   XCircle,
+  ArrowRightLeft,
 } from 'lucide-react';
 import { useAuction } from '../context/AuctionContext.tsx';
 import { FCCard } from './FCCard.tsx';
@@ -37,6 +38,8 @@ export const ViewerSimulationView: React.FC<ViewerSimulationViewProps> = ({ onEx
 
   const teams = state?.teams || [];
   const salesHistory = state?.salesHistory || [];
+  const isTransferMarketLive = state?.globalState === 'TRANSFER_MARKET_LIVE';
+  const transferLogs = (state?.transactions || []).filter((tx) => tx.transactionType === 'TRANSFER');
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
@@ -62,6 +65,11 @@ export const ViewerSimulationView: React.FC<ViewerSimulationViewProps> = ({ onEx
               <span className="text-[10px] font-mono tracking-widest text-black bg-[#B6FF3B] border-2 border-black px-2 py-0.5 uppercase font-black">
                 PROJECTOR MODE
               </span>
+              {isTransferMarketLive && (
+                <span className="text-[10px] font-mono tracking-widest text-black bg-[#00E5FF] border-2 border-black px-2 py-0.5 uppercase font-black animate-pulse">
+                  TRANSFER MARKET OPEN
+                </span>
+              )}
             </div>
             <div className="text-xs text-black/80 flex items-center gap-2 font-bold">
               <span className="h-2.5 w-2.5 bg-[#00C853] inline-block rounded-full animate-ping" />
@@ -248,8 +256,55 @@ export const ViewerSimulationView: React.FC<ViewerSimulationViewProps> = ({ onEx
           )}
         </div>
 
-        {/* ==================== SIDE FEED: RECENT SALES & LOT QUEUE (4 Cols) ==================== */}
+        {/* ==================== SIDE FEED: RECENT SALES & TRANSFERS (4 Cols) ==================== */}
         <div className="xl:col-span-4 space-y-6">
+          {(isTransferMarketLive || transferLogs.length > 0) && (
+            <div className="bg-white border-4 border-black brutal-shadow-lg p-5 space-y-3">
+              <div className="flex items-center justify-between pb-3 border-b-2 border-black">
+                <span className="font-heading font-black text-sm uppercase text-black flex items-center gap-1.5">
+                  <ArrowRightLeft className="w-4 h-4" />
+                  <span>TRANSFER MARKET LOG</span>
+                </span>
+                <span
+                  className={`text-[10px] px-2 py-0.5 border border-black font-black uppercase ${
+                    isTransferMarketLive ? 'bg-[#00E5FF] text-black' : 'bg-[#FFF8E7] text-black'
+                  }`}
+                >
+                  {transferLogs.length} TRANSFERS
+                </span>
+              </div>
+
+              {transferLogs.length === 0 ? (
+                <div className="p-4 bg-[#E6FCFF] border-2 border-black text-center text-xs text-black/70 font-bold">
+                  Transfer market window is open. Awaiting confirmed transfers.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-[280px] overflow-y-auto pr-1">
+                  {transferLogs.map((tx) => {
+                    const origTeam = tx.originalTeamName || tx.sellerTeamName || 'Previous Team';
+                    const origPrice = tx.originalPrice ?? tx.amount;
+                    return (
+                      <div key={tx.id} className="p-3 border-2 border-black bg-[#E6FCFF] space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-heading font-black text-sm uppercase text-black truncate">
+                            {tx.playerName}
+                          </span>
+                          <span className="bg-black text-white px-2 py-0.5 text-xs font-black flex-shrink-0">
+                            £{tx.amount}M
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-bold text-black/80 leading-snug">
+                          Sold to <strong>{origTeam}</strong> (£{origPrice}M) ➔ Transferred to{' '}
+                          <strong>{tx.buyerTeamName}</strong> at £{tx.amount}M
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="bg-white border-4 border-black brutal-shadow-lg p-5 space-y-3">
             {(() => {
               const soldCount = salesHistory.filter((s) => !s.isUnsold && s.teamName !== 'UNSOLD').length;

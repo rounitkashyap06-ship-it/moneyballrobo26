@@ -47,11 +47,7 @@ interface AuctionContextType {
   resetAuction: (password: string) => Promise<{ success: boolean; error?: string }>;
   updateConfig: (config: Partial<AuctionConfig>) => Promise<boolean>;
   // Transfer Market Controls
-  sendTransferOffer: (playerId: string, amount: number) => Promise<{ success: boolean; error?: string }>;
-  counterTransferOffer: (offerId: string, amount: number) => Promise<{ success: boolean; error?: string }>;
-  acceptTransferOffer: (offerId: string) => Promise<{ success: boolean; error?: string }>;
-  rejectTransferOffer: (offerId: string) => Promise<{ success: boolean; error?: string }>;
-  withdrawTransferOffer: (offerId: string) => Promise<{ success: boolean; error?: string }>;
+  executeTransfer: (playerId: string, toTeamId: string, amount: number) => Promise<{ success: boolean; error?: string }>;
 }
 
 const isAllowedLoginRole = (role?: string): boolean =>
@@ -653,112 +649,23 @@ export const AuctionProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  // TRANSFER MARKET API ACTIONS
-  const sendTransferOffer = async (playerId: string, amount: number) => {
-    if (!currentUser?.teamId) {
-      return { success: false, error: 'Must be logged in as a team' };
-    }
+  // TRANSFER MARKET API ACTION (Admin direct transfer execution)
+  const executeTransfer = async (playerId: string, toTeamId: string, amount: number) => {
     try {
-      const res = await fetch('/api/transfer/offer', {
+      const res = await fetch('/api/transfer/execute', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ playerId, buyerTeamId: currentUser.teamId, amount }),
+        body: JSON.stringify({ playerId, toTeamId, amount }),
       });
       const data = await res.json();
       if (!res.ok) {
-        return { success: false, error: data.error || 'Offer submission failed' };
-      }
-      await refreshState();
-      return { success: true };
-    } catch {
-      return { success: false, error: 'Network error sending offer' };
-    }
-  };
-
-  const counterTransferOffer = async (offerId: string, amount: number) => {
-    const offer = state?.transferOffers.find((item) => item.id === offerId);
-    const sellerTeamId = currentUser?.role === 'admin' ? offer?.sellerTeamId : currentUser?.teamId;
-    if (!sellerTeamId) {
-      return { success: false, error: 'Must be logged in as a team' };
-    }
-    try {
-      const res = await fetch('/api/transfer/counter', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ offerId, sellerTeamId, amount }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        return { success: false, error: data.error || 'Counter offer failed' };
-      }
-      await refreshState();
-      return { success: true };
-    } catch {
-      return { success: false, error: 'Network error sending counter offer' };
-    }
-  };
-
-  const acceptTransferOffer = async (offerId: string) => {
-    const teamId = currentUser?.teamId || 'admin';
-    try {
-      const res = await fetch('/api/transfer/accept', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ offerId, teamId }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        return { success: false, error: data.error || 'Accept transfer failed' };
+        return { success: false, error: data.error || 'Transfer failed' };
       }
       soundEffects.playSoldCelebration();
       await refreshState();
       return { success: true };
     } catch {
-      return { success: false, error: 'Network error confirming transfer' };
-    }
-  };
-
-  const rejectTransferOffer = async (offerId: string) => {
-    const offer = state?.transferOffers.find((item) => item.id === offerId);
-    const teamId = currentUser?.role === 'admin' ? offer?.sellerTeamId || 'admin' : currentUser?.teamId;
-    if (!teamId) {
-      return { success: false, error: 'Must be logged in as a team' };
-    }
-    try {
-      const res = await fetch('/api/transfer/reject', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ offerId, teamId }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        return { success: false, error: data.error || 'Reject transfer failed' };
-      }
-      await refreshState();
-      return { success: true };
-    } catch {
-      return { success: false, error: 'Network error rejecting transfer' };
-    }
-  };
-
-  const withdrawTransferOffer = async (offerId: string) => {
-    if (!currentUser?.teamId) {
-      return { success: false, error: 'Must be logged in as a buyer' };
-    }
-    try {
-      const res = await fetch('/api/transfer/withdraw', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ offerId, buyerTeamId: currentUser.teamId }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        return { success: false, error: data.error || 'Withdraw failed' };
-      }
-      await refreshState();
-      return { success: true };
-    } catch {
-      return { success: false, error: 'Network error withdrawing offer' };
+      return { success: false, error: 'Network error executing transfer' };
     }
   };
 
@@ -797,11 +704,7 @@ export const AuctionProvider: React.FC<{ children: React.ReactNode }> = ({ child
         editSale,
         resetAuction,
         updateConfig,
-        sendTransferOffer,
-        counterTransferOffer,
-        acceptTransferOffer,
-        rejectTransferOffer,
-        withdrawTransferOffer,
+        executeTransfer,
       }}
     >
       {children}

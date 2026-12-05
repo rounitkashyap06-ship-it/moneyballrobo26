@@ -1,340 +1,433 @@
 import React, { useState, useMemo } from 'react';
 import { useAuction } from '../context/AuctionContext.tsx';
 import { FCCard } from './FCCard.tsx';
-import type { Player, TransferOffer, Team } from '../types/auction.ts';
+import { TeamLogo } from './TeamLogo.tsx';
+import type { Player, TransactionRecord } from '../types/auction.ts';
 import {
   ArrowRightLeft,
-  Trophy,
-  Send,
-  Check,
-  X,
-  Clock,
-  Shield,
+  ArrowRight,
+  Lock,
+  Unlock,
   Search,
-  DollarSign,
+  CheckCircle,
   AlertCircle,
-  HelpCircle,
+  History,
+  Gavel,
 } from 'lucide-react';
 
 export const TransferMarketView: React.FC = () => {
   const {
     state,
     currentUser,
-    sendTransferOffer,
-    counterTransferOffer,
-    acceptTransferOffer,
-    rejectTransferOffer,
-    withdrawTransferOffer,
+    executeTransfer,
     setGlobalState,
   } = useAuction();
 
   const isAdmin = currentUser?.role === 'admin';
-  const myTeam = state?.teams.find((t) => t.id === currentUser?.teamId);
-  const isBuyer = myTeam?.qualificationStatus === 'TOP_4' || isAdmin;
-  const isSeller = myTeam?.qualificationStatus === 'BOTTOM_6' || isAdmin;
-
   const isMarketLive = state?.globalState === 'TRANSFER_MARKET_LIVE';
-
-  const [activeTab, setActiveTab] = useState<'browse' | 'inbox' | 'my_offers' | 'negotiator_award'>(
-    myTeam?.qualificationStatus === 'BOTTOM_6' ? 'inbox' : 'browse'
-  );
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedPosition, setSelectedPosition] = useState('all');
-  const [selectedSellerTeam, setSelectedSellerTeam] = useState('all');
+  const [selectedTeamFilter, setSelectedTeamFilter] = useState('all');
+  const [logFilter, setLogFilter] = useState<'all' | 'TRANSFER' | 'AUCTION'>('all');
 
-  // Offer submission modal state
-  const [selectedPlayerForOffer, setSelectedPlayerForOffer] = useState<Player | null>(null);
-  const [offerAmount, setOfferAmount] = useState<number>(30);
-  const [offerError, setOfferError] = useState<string | null>(null);
+  // Direct Transfer Modal State
+  const [transferPlayer, setTransferPlayer] = useState<Player | null>(null);
+  const [destinationTeamId, setDestinationTeamId] = useState<string>('');
+  const [transferAmount, setTransferAmount] = useState<number>(50);
+  const [transferError, setTransferError] = useState<string | null>(null);
+  const [transferSuccess, setTransferSuccess] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-
-  // Counter offer modal state
-  const [selectedOfferForCounter, setSelectedOfferForCounter] = useState<TransferOffer | null>(null);
-  const [counterAmount, setCounterAmount] = useState<number>(35);
-  const [offerActionError, setOfferActionError] = useState<string | null>(null);
-
-  // Confirm Deal Modal state
-  const [confirmDealOffer, setConfirmDealOffer] = useState<TransferOffer | null>(null);
 
   const players = state?.players || [];
   const teams = state?.teams || [];
-  const transferOffers = state?.transferOffers || [];
+  const transactions = state?.transactions || [];
 
-  // Bottom 6 teams
-  const bottom6Teams = useMemo(
-    () => teams.filter((t) => t.qualificationStatus === 'BOTTOM_6'),
-    [teams]
-  );
-
-  // Eligible transfer players: owned by Bottom 6 teams
-  const eligiblePlayers = useMemo(() => {
-    const bottom6Ids = bottom6Teams.map((t) => t.id);
+  // All players currently owned by a team (sold or already transferred)
+  const ownedPlayers = useMemo(() => {
     return players.filter(
       (p) =>
-        (p.status === 'transfer_available' || p.status === 'sold') &&
-        p.soldToTeamId &&
-        bottom6Ids.includes(p.soldToTeamId)
+        (p.status === 'sold' || p.status === 'transferred' || p.status === 'transfer_available') &&
+        Boolean(p.soldToTeamId)
     );
-  }, [players, bottom6Teams]);
+  }, [players]);
 
-  // Filtered browse players
   const filteredPlayers = useMemo(() => {
-    return eligiblePlayers.filter((p) => {
+    return ownedPlayers.filter((p) => {
       if (selectedPosition !== 'all' && p.positionCategory !== selectedPosition) return false;
-      if (selectedSellerTeam !== 'all' && p.soldToTeamId !== selectedSellerTeam) return false;
+      if (selectedTeamFilter !== 'all' && p.soldToTeamId !== selectedTeamFilter) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         return (
           p.name.toLowerCase().includes(q) ||
           p.currentClub.toLowerCase().includes(q) ||
-          p.soldToTeamName?.toLowerCase().includes(q)
+          (p.soldToTeamName || '').toLowerCase().includes(q) ||
+          (p.originalSoldToTeamName || '').toLowerCase().includes(q)
         );
       }
       return true;
     });
-  }, [eligiblePlayers, selectedPosition, selectedSellerTeam, searchQuery]);
+  }, [ownedPlayers, selectedPosition, selectedTeamFilter, searchQuery]);
 
-  // Seller Inbox: offers for my players (or all if admin)
-  const receivedOffers = useMemo(() => {
-    if (isAdmin) return transferOffers;
-    if (!myTeam) return [];
-    return transferOffers.filter((o) => o.sellerTeamId === myTeam.id);
-  }, [transferOffers, myTeam, isAdmin]);
+  // Auction & Transfer activity logs
+  const relevantLogs = useMemo(() => {
+    return transactions.filter((tx) => {
+      if (logFilter === 'all') {
+        return tx.transactionType === 'TRANSFER' || tx.transactionType === 'AUCTION';
+      }
+      return tx.transactionType === logFilter;
+    });
+  }, [transactions, logFilter]);
 
-  // Buyer Outgoing Offers: offers I placed
-  const myOutgoingOffers = useMemo(() => {
-    if (isAdmin) return transferOffers;
-    if (!myTeam) return [];
-    return transferOffers.filter((o) => o.buyerTeamId === myTeam.id);
-  }, [transferOffers, myTeam, isAdmin]);
+  const transferCount = useMemo(
+    () => transactions.filter((tx) => tx.transactionType === 'TRANSFER').length,
+    [transactions]
+  );
 
-  // Best Negotiator Tracker (Rank Bottom 6 by current purse)
-  const bestNegotiators = useMemo(() => {
-    return [...bottom6Teams].sort((a, b) => b.remainingBalance - a.remainingBalance);
-  }, [bottom6Teams]);
-
-  // Handlers
-  const handleOpenOfferModal = (player: Player) => {
-    setSelectedPlayerForOffer(player);
-    setOfferAmount(player.soldPrice || player.basePrice);
-    setOfferError(null);
+  const resolveOriginalSale = (player: Player) => {
+    if (player.originalSoldToTeamName && player.originalSoldPrice !== undefined) {
+      return {
+        teamName: player.originalSoldToTeamName,
+        price: player.originalSoldPrice,
+      };
+    }
+    const auctionTx = transactions.find(
+      (tx) => tx.playerId === player.id && tx.transactionType === 'AUCTION'
+    );
+    if (auctionTx) {
+      return {
+        teamName: auctionTx.buyerTeamName,
+        price: auctionTx.amount,
+      };
+    }
+    return {
+      teamName: player.soldToTeamName || 'Unknown Team',
+      price: player.soldPrice || player.basePrice,
+    };
   };
 
-  const handleSubmitOffer = async () => {
-    if (!selectedPlayerForOffer) return;
-    setIsSubmitting(true);
-    setOfferError(null);
+  const formatLogSentence = (tx: TransactionRecord) => {
+    if (tx.transactionType === 'TRANSFER') {
+      const origTeam = tx.originalTeamName || tx.sellerTeamName || 'Previous Team';
+      const origPrice = tx.originalPrice ?? tx.amount;
+      const timeStr = new Date(tx.timestamp).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
 
-    const res = await sendTransferOffer(selectedPlayerForOffer.id, offerAmount);
+      if (tx.sellerTeamName && tx.sellerTeamName !== origTeam) {
+        return `${tx.playerName} was sold to ${origTeam} at £${origPrice}M (previously ${tx.sellerTeamName}) and now transferred to ${tx.buyerTeamName} at £${tx.amount}M (${timeStr})`;
+      }
+      return `${tx.playerName} was sold to ${origTeam} at £${origPrice}M and now transferred to ${tx.buyerTeamName} at £${tx.amount}M (${timeStr})`;
+    }
+
+    if (tx.transactionType === 'AUCTION') {
+      const timeStr = new Date(tx.timestamp).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      return `${tx.playerName} was sold to ${tx.buyerTeamName} at £${tx.amount}M (${timeStr})`;
+    }
+
+    return tx.notes || '—';
+  };
+
+  const handleOpenTransferModal = (player: Player) => {
+    const firstEligibleDestination = teams.find((t) => t.id !== player.soldToTeamId);
+    setTransferPlayer(player);
+    setDestinationTeamId(firstEligibleDestination?.id || '');
+    setTransferAmount(player.soldPrice || player.basePrice);
+    setTransferError(null);
+  };
+
+  const handleConfirmTransfer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!transferPlayer || !destinationTeamId) return;
+
+    setIsSubmitting(true);
+    setTransferError(null);
+
+    const res = await executeTransfer(transferPlayer.id, destinationTeamId, transferAmount);
     setIsSubmitting(false);
 
     if (res.success) {
-      setSelectedPlayerForOffer(null);
-      setActiveTab('my_offers');
+      const destTeam = teams.find((t) => t.id === destinationTeamId);
+      const orig = resolveOriginalSale(transferPlayer);
+      setTransferSuccess(
+        `${transferPlayer.name} (sold to ${orig.teamName} at £${orig.price}M) transferred to ${destTeam?.teamName || 'new team'} at £${transferAmount}M.`
+      );
+      setTransferPlayer(null);
+      setTimeout(() => setTransferSuccess(null), 6000);
     } else {
-      setOfferError(res.error || 'Failed to submit transfer offer');
+      setTransferError(res.error || 'Transfer failed');
     }
-  };
-
-  const handleOpenCounterModal = (offer: TransferOffer) => {
-    setSelectedOfferForCounter(offer);
-    setCounterAmount(offer.currentAmount + 5);
-    setOfferActionError(null);
-  };
-
-  const handleSubmitCounter = async () => {
-    if (!selectedOfferForCounter) return;
-    setOfferActionError(null);
-    const res = await counterTransferOffer(selectedOfferForCounter.id, counterAmount);
-    if (res.success) {
-      setSelectedOfferForCounter(null);
-    } else {
-      setOfferActionError(res.error || 'Counter offer failed');
-    }
-  };
-
-  const handleRejectOffer = async (offerId: string) => {
-    setOfferActionError(null);
-    const res = await rejectTransferOffer(offerId);
-    if (!res.success) {
-      setOfferActionError(res.error || 'Reject transfer failed');
-    }
-  };
-
-  const handleConfirmDeal = async () => {
-    if (!confirmDealOffer) return;
-    await acceptTransferOffer(confirmDealOffer.id);
-    setConfirmDealOffer(null);
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-      {/* Top Banner */}
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6 font-mono">
+      {/* Top Banner with Open / Close Transfer Market Window */}
       <div className="bg-white border-4 border-black brutal-shadow-lg p-5 sm:p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 mb-1">
+          <div className="flex flex-wrap items-center gap-2 mb-1">
             <span
-              className={`px-2 py-0.5 border-2 border-black font-mono font-black text-xs uppercase ${
+              className={`px-2.5 py-0.5 border-2 border-black font-black text-xs uppercase flex items-center gap-1.5 ${
                 isMarketLive ? 'bg-[#00E5FF] text-black animate-pulse' : 'bg-[#FF5CA8] text-black'
               }`}
             >
-              {isMarketLive ? 'TRANSFER MARKET LIVE' : 'TRANSFER MARKET CLOSED'}
+              {isMarketLive ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+              <span>{isMarketLive ? 'TRANSFER MARKET OPEN' : 'TRANSFER MARKET CLOSED'}</span>
             </span>
-            <span className="font-mono text-xs text-black/70 font-bold uppercase">
-              TOP 4 BUYERS · BOTTOM 6 SELLERS
+            <span className="bg-[#FFF8E7] px-2 py-0.5 border border-black text-[10px] font-black uppercase">
+              {ownedPlayers.length} OWNED PLAYERS · {transferCount} TRANSFERS LOGGED
             </span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-heading font-black text-black uppercase tracking-tight">
-            POST-LEAGUE TRANSFER MARKET
+            ADMIN TRANSFER MARKET WINDOW
           </h1>
-          <p className="text-xs sm:text-sm text-black/80 font-mono mt-1">
-            Private monetary negotiations, bilateral counter-offers, and Best Negotiator purse competition.
+          <p className="text-xs sm:text-sm text-black/80 font-bold mt-1">
+            Open the transfer market window to move auctioned players between franchises and track the complete transfer log.
           </p>
         </div>
 
-        {/* Admin Market Switcher */}
+        {/* Admin Open / Close Transfer Market Controls */}
         {isAdmin && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {isMarketLive ? (
               <button
                 onClick={() => setGlobalState('TRANSFER_MARKET_CLOSED')}
-                className="px-4 py-2 bg-[#FF1744] hover:bg-black text-white font-mono text-xs font-black uppercase border-3 border-black brutal-shadow-sm cursor-pointer transition-colors"
+                className="px-4 py-2.5 bg-[#FF1744] hover:bg-black text-white font-mono text-xs font-black uppercase border-3 border-black brutal-shadow-sm cursor-pointer transition-colors flex items-center gap-2"
               >
-                CLOSE TRANSFER MARKET
+                <Lock className="w-4 h-4" />
+                <span>CLOSE TRANSFER MARKET WINDOW</span>
               </button>
             ) : (
               <button
                 onClick={() => setGlobalState('TRANSFER_MARKET_LIVE')}
-                className="px-4 py-2 bg-[#00E5FF] hover:bg-black hover:text-white text-black font-mono text-xs font-black uppercase border-3 border-black brutal-shadow-sm cursor-pointer transition-colors"
+                className="px-4 py-2.5 bg-[#00E5FF] hover:bg-black hover:text-white text-black font-mono text-xs font-black uppercase border-3 border-black brutal-shadow-sm cursor-pointer transition-colors flex items-center gap-2"
               >
-                OPEN TRANSFER MARKET
+                <Unlock className="w-4 h-4" />
+                <span>OPEN TRANSFER MARKET WINDOW</span>
               </button>
             )}
           </div>
         )}
       </div>
 
-      {/* Navigation Sub-Tabs */}
-      <div className="bg-white border-4 border-black brutal-shadow p-2 flex flex-wrap items-center gap-2 font-mono text-xs font-black">
-        <button
-          onClick={() => setActiveTab('browse')}
-          className={`px-4 py-2 border-2 border-black uppercase transition-all cursor-pointer ${
-            activeTab === 'browse'
-              ? 'bg-black text-white brutal-shadow-sm'
-              : 'bg-[#FFF8E7] text-black hover:bg-black/10'
-          }`}
-        >
-          BROWSE PLAYERS ({eligiblePlayers.length})
-        </button>
-
-        <button
-          onClick={() => setActiveTab('inbox')}
-          className={`px-4 py-2 border-2 border-black uppercase transition-all cursor-pointer flex items-center gap-1.5 ${
-            activeTab === 'inbox'
-              ? 'bg-black text-white brutal-shadow-sm'
-              : 'bg-[#FFF8E7] text-black hover:bg-black/10'
-          }`}
-        >
-          <span>OFFER INBOX</span>
-          {receivedOffers.filter((o) => o.status === 'PENDING').length > 0 && (
-            <span className="bg-[#FF1744] text-white px-1.5 py-0.2 rounded-full text-[10px]">
-              {receivedOffers.filter((o) => o.status === 'PENDING').length}
+      {/* Feedback Banners */}
+      {!isMarketLive && (
+        <div className="bg-[#FFD600] border-4 border-black brutal-shadow p-4 flex items-center justify-between gap-3 text-xs font-black uppercase">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 flex-shrink-0" />
+            <span>
+              TRANSFER MARKET WINDOW IS CURRENTLY CLOSED. OPEN THE WINDOW ABOVE TO EXECUTE TRANSFERS.
             </span>
-          )}
-        </button>
+          </div>
+        </div>
+      )}
 
-        <button
-          onClick={() => setActiveTab('my_offers')}
-          className={`px-4 py-2 border-2 border-black uppercase transition-all cursor-pointer ${
-            activeTab === 'my_offers'
-              ? 'bg-black text-white brutal-shadow-sm'
-              : 'bg-[#FFF8E7] text-black hover:bg-black/10'
-          }`}
-        >
-          MY OUTGOING OFFERS ({myOutgoingOffers.length})
-        </button>
+      {transferSuccess && (
+        <div className="bg-[#B6FF3B] border-4 border-black brutal-shadow p-4 flex items-center gap-2 text-xs font-black text-black">
+          <CheckCircle className="w-4 h-4 flex-shrink-0" />
+          <span>{transferSuccess}</span>
+        </div>
+      )}
 
-        <button
-          onClick={() => setActiveTab('negotiator_award')}
-          className={`px-4 py-2 border-2 border-black uppercase transition-all cursor-pointer flex items-center gap-1.5 ${
-            activeTab === 'negotiator_award'
-              ? 'bg-[#FFD600] text-black brutal-shadow-sm'
-              : 'bg-[#FFF8E7] text-black hover:bg-black/10'
-          }`}
-        >
-          <Trophy className="w-3.5 h-3.5 text-black" />
-          <span>BEST NEGOTIATOR AWARD</span>
-        </button>
-      </div>
-
-      {/* TAB 1: BROWSE PLAYERS */}
-      {activeTab === 'browse' && (
-        <div className="space-y-5">
-          {/* Filters Bar */}
-          <div className="bg-white border-4 border-black brutal-shadow p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 font-mono text-xs">
-            <div className="relative">
-              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-black/50" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search player or owning franchise..."
-                className="w-full pl-9 pr-3 py-2 bg-[#FFF8E7] border-2 border-black font-bold focus:outline-none"
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <span className="font-black uppercase text-black/70">POSITION:</span>
-              <select
-                value={selectedPosition}
-                onChange={(e) => setSelectedPosition(e.target.value)}
-                className="flex-1 py-2 px-2 bg-[#FFF8E7] border-2 border-black font-bold focus:outline-none"
-              >
-                <option value="all">ALL POSITIONS</option>
-                <option value="FORWARD">FORWARDS</option>
-                <option value="MIDFIELDER">MIDFIELDERS</option>
-                <option value="DEFENDER">DEFENDERS</option>
-                <option value="GOALKEEPER">GOALKEEPERS</option>
-              </select>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <span className="font-black uppercase text-black/70">OWNING TEAM:</span>
-              <select
-                value={selectedSellerTeam}
-                onChange={(e) => setSelectedSellerTeam(e.target.value)}
-                className="flex-1 py-2 px-2 bg-[#FFF8E7] border-2 border-black font-bold focus:outline-none"
-              >
-                <option value="all">ALL BOTTOM 6 TEAMS</option>
-                {bottom6Teams.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.teamName}
-                  </option>
-                ))}
-              </select>
+      {/* AUCTION & TRANSFER LOG SECTION */}
+      <div className="bg-white border-4 border-black brutal-shadow-lg p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b-2 border-black">
+          <div className="flex items-center gap-2">
+            <History className="w-5 h-5 text-black" />
+            <div>
+              <h2 className="text-lg font-heading font-black uppercase text-black">
+                AUCTION SALE &amp; TRANSFER LOG
+              </h2>
+              <p className="text-[11px] text-black/70 font-bold">
+                Full record of which team each player was sold to and where they were transferred.
+              </p>
             </div>
           </div>
 
-          {/* Player Cards Grid */}
-          {filteredPlayers.length === 0 ? (
-            <div className="bg-white border-4 border-black brutal-shadow p-12 text-center font-mono">
-              <p className="text-sm font-bold text-black/70">
-                No transfer-eligible players matching criteria.
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
-              {filteredPlayers.map((player) => (
+          <div className="flex items-center gap-1.5 text-[11px] font-black">
+            <button
+              onClick={() => setLogFilter('all')}
+              className={`px-3 py-1.5 border-2 border-black uppercase cursor-pointer ${
+                logFilter === 'all' ? 'bg-black text-white' : 'bg-[#FFF8E7] text-black hover:bg-black/10'
+              }`}
+            >
+              ALL LOGS
+            </button>
+            <button
+              onClick={() => setLogFilter('TRANSFER')}
+              className={`px-3 py-1.5 border-2 border-black uppercase cursor-pointer ${
+                logFilter === 'TRANSFER'
+                  ? 'bg-[#00E5FF] text-black'
+                  : 'bg-[#FFF8E7] text-black hover:bg-black/10'
+              }`}
+            >
+              TRANSFERS ({transferCount})
+            </button>
+            <button
+              onClick={() => setLogFilter('AUCTION')}
+              className={`px-3 py-1.5 border-2 border-black uppercase cursor-pointer ${
+                logFilter === 'AUCTION'
+                  ? 'bg-[#B6FF3B] text-black'
+                  : 'bg-[#FFF8E7] text-black hover:bg-black/10'
+              }`}
+            >
+              AUCTION SOLD
+            </button>
+          </div>
+        </div>
+
+        {relevantLogs.length === 0 ? (
+          <div className="p-8 bg-[#FFF8E7] border-2 border-black text-center text-xs font-bold text-black/60">
+            No auction sales or transfers logged yet.
+          </div>
+        ) : (
+          <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+            {relevantLogs.map((tx) => {
+              const isTransfer = tx.transactionType === 'TRANSFER';
+              return (
+                <div
+                  key={tx.id}
+                  className={`p-3.5 border-2 border-black flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+                    isTransfer ? 'bg-[#E6FCFF]' : 'bg-[#FFFDF0]'
+                  }`}
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`px-2 py-0.5 border border-black text-[10px] font-black uppercase flex items-center gap-1 ${
+                          isTransfer ? 'bg-[#00E5FF] text-black' : 'bg-[#B6FF3B] text-black'
+                        }`}
+                      >
+                        {isTransfer ? (
+                          <>
+                            <ArrowRightLeft className="w-3 h-3" />
+                            <span>TRANSFERRED</span>
+                          </>
+                        ) : (
+                          <>
+                            <Gavel className="w-3 h-3" />
+                            <span>SOLD IN AUCTION</span>
+                          </>
+                        )}
+                      </span>
+                      <span className="font-heading font-black text-sm uppercase text-black">
+                        {tx.playerName}
+                      </span>
+                      <span className="text-[10px] text-black/60 font-bold">
+                        {new Date(tx.timestamp).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
+                        })}
+                      </span>
+                    </div>
+
+                    <p className="text-xs font-bold text-black">{formatLogSentence(tx)}</p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-black uppercase flex-shrink-0">
+                    {isTransfer ? (
+                      <>
+                        <span className="bg-[#FFD600] text-black px-2 py-1 border border-black">
+                          SOLD: {tx.originalTeamName || tx.sellerTeamName} (£
+                          {tx.originalPrice ?? tx.amount}M)
+                        </span>
+                        <ArrowRight className="w-4 h-4 text-black" />
+                        <span className="bg-black text-white px-2 py-1 border border-black">
+                          TRANSFERRED: {tx.buyerTeamName} (£{tx.amount}M)
+                        </span>
+                      </>
+                    ) : (
+                      <span className="bg-[#FFD600] text-black px-2.5 py-1 border border-black">
+                        SOLD TO {tx.buyerTeamName} · £{tx.amount}M
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* OWNED PLAYERS DIRECTORY FOR DIRECT TRANSFER */}
+      <div className="space-y-4">
+        <div className="bg-white border-4 border-black brutal-shadow p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="relative">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-black/50" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search sold player or owning team..."
+              className="w-full pl-9 pr-3 py-2 bg-[#FFF8E7] border-2 border-black font-bold focus:outline-none"
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="font-black uppercase text-black/70">POSITION:</span>
+            <select
+              value={selectedPosition}
+              onChange={(e) => setSelectedPosition(e.target.value)}
+              className="flex-1 py-2 px-2 bg-[#FFF8E7] border-2 border-black font-bold focus:outline-none"
+            >
+              <option value="all">ALL POSITIONS</option>
+              <option value="FORWARD">FORWARDS</option>
+              <option value="MIDFIELDER">MIDFIELDERS</option>
+              <option value="DEFENDER">DEFENDERS</option>
+              <option value="GOALKEEPER">GOALKEEPERS</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="font-black uppercase text-black/70">CURRENT TEAM:</span>
+            <select
+              value={selectedTeamFilter}
+              onChange={(e) => setSelectedTeamFilter(e.target.value)}
+              className="flex-1 py-2 px-2 bg-[#FFF8E7] border-2 border-black font-bold focus:outline-none"
+            >
+              <option value="all">ALL TEAMS ({ownedPlayers.length})</option>
+              {teams.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.teamName} ({t.boughtPlayers.length}/{t.maxSquadSize})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {filteredPlayers.length === 0 ? (
+          <div className="bg-white border-4 border-black brutal-shadow p-12 text-center">
+            <p className="text-sm font-bold text-black/70">
+              No sold players available for transfer matching the selected filters.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
+            {filteredPlayers.map((player) => {
+              const origSale = resolveOriginalSale(player);
+              const isAlreadyTransferred = player.status === 'transferred';
+
+              return (
                 <div
                   key={player.id}
                   className="bg-white border-4 border-black brutal-shadow p-4 flex flex-col justify-between"
                 >
                   <div>
-                    {/* Owning Franchise Badge */}
-                    <div className="flex items-center justify-between font-mono text-[10px] pb-2 border-b-2 border-black mb-2">
-                      <span className="font-black uppercase text-black/70">OWNED BY:</span>
-                      <span className="bg-[#FF6D00] text-white px-2 py-0.5 border border-black font-black uppercase truncate max-w-[120px]">
+                    <div className="flex items-center justify-between text-[10px] pb-2 border-b-2 border-black mb-2">
+                      <span className="font-black uppercase text-black/70">CURRENT TEAM:</span>
+                      <span
+                        className={`px-2 py-0.5 border border-black font-black uppercase truncate max-w-[130px] ${
+                          isAlreadyTransferred
+                            ? 'bg-[#00E5FF] text-black'
+                            : 'bg-[#FFD600] text-black'
+                        }`}
+                      >
                         {player.soldToTeamName}
                       </span>
                     </div>
@@ -347,542 +440,167 @@ export const TransferMarketView: React.FC = () => {
                       <h3 className="font-heading font-black text-sm uppercase text-black truncate">
                         {player.name}
                       </h3>
-                      <div className="text-[10px] font-mono text-black/70 font-bold">
+                      <div className="text-[10px] text-black/70 font-bold">
                         {player.position} · OVR {player.stats?.overall}
                       </div>
-                    </div>
-                  </div>
-
-                  {/* Actions & Pricing */}
-                  <div className="mt-4 pt-3 border-t-2 border-black font-mono">
-                    <div className="flex items-center justify-between text-xs mb-2">
-                      <span className="text-[10px] font-black text-black/70">AUCTION COST</span>
-                      <span className="font-black text-black">£{player.soldPrice}M</span>
-                    </div>
-
-                    {isBuyer ? (
-                      <button
-                        onClick={() => handleOpenOfferModal(player)}
-                        disabled={!isMarketLive}
-                        className={`w-full py-2 font-mono text-xs font-black uppercase border-2 border-black brutal-shadow-sm flex items-center justify-center gap-1.5 transition-all ${
-                          isMarketLive
-                            ? 'bg-[#B6FF3B] hover:bg-black hover:text-white text-black cursor-pointer'
-                            : 'bg-black/10 text-black/40 cursor-not-allowed'
-                        }`}
-                      >
-                        <DollarSign className="w-3.5 h-3.5" />
-                        <span>MAKE PRIVATE OFFER</span>
-                      </button>
-                    ) : (
-                      <div className="text-[10px] text-center text-black/60 font-bold bg-[#FFF8E7] p-1.5 border border-black">
-                        Only Top 4 buyers can bid
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* TAB 2: SELLER OFFER INBOX (PRD Section 31) */}
-      {activeTab === 'inbox' && (
-        <div className="space-y-4">
-          {offerActionError && (
-            <div className="bg-red-100 border-4 border-red-600 text-red-700 p-3 font-mono font-bold text-xs">
-              {offerActionError}
-            </div>
-          )}
-          <div className="bg-white border-4 border-black brutal-shadow p-5 font-mono">
-            <h2 className="text-xl font-heading font-black uppercase text-black mb-1">
-              INCOMING TRANSFER OFFERS
-            </h2>
-            <p className="text-xs text-black/70 font-bold">
-              Private negotiation inbox. Review competing monetary offers, counter terms, or accept deals.
-            </p>
-          </div>
-
-          {receivedOffers.length === 0 ? (
-            <div className="bg-white border-4 border-black brutal-shadow p-12 text-center font-mono">
-              <p className="text-sm font-bold text-black/70">No incoming transfer offers yet.</p>
-            </div>
-          ) : (
-            <div className="space-y-3 font-mono">
-              {receivedOffers.map((offer) => {
-                const isPendingOrCountered =
-                  offer.status === 'PENDING' || offer.status === 'COUNTERED';
-
-                return (
-                  <div
-                    key={offer.id}
-                    className="bg-white border-4 border-black brutal-shadow p-4 sm:p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4"
-                  >
-                    <div className="flex items-center gap-4">
-                      <div className="w-14 h-16 border-2 border-black bg-[#FFF8E7] flex-shrink-0 flex items-center justify-center overflow-hidden">
-                        <img
-                          src={offer.playerPhoto}
-                          alt={offer.playerName}
-                          className="w-full h-full object-contain"
-                        />
-                      </div>
-
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-heading font-black text-lg text-black uppercase">
-                            {offer.playerName}
-                          </span>
-                          <span className="bg-black text-white px-1.5 py-0.2 text-[10px] font-black uppercase">
-                            {offer.playerPosition}
-                          </span>
-                          <span className="bg-[#FFD600] px-1 text-[10px] font-black border border-black">
-                            OVR {offer.playerRating}
-                          </span>
-                        </div>
-
-                        <div className="text-xs text-black/80 font-bold mt-0.5">
-                          OFFER FROM: <strong className="text-[#3D5AFE]">{offer.buyerTeamName}</strong>
-                        </div>
-
-                        {/* Negotiation History snippet */}
-                        <div className="text-[10px] text-black/60 mt-1">
-                          Last Action: {offer.history[offer.history.length - 1]?.actionType} at{' '}
-                          {new Date(offer.updatedAt).toLocaleTimeString()}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-col sm:flex-row items-end sm:items-center gap-4 w-full md:w-auto">
-                      <div className="text-right">
-                        <div className="text-[10px] text-black/60 font-black uppercase">
-                          CURRENT PROPOSAL
-                        </div>
-                        <div className="text-2xl font-heading font-black text-black bg-[#B6FF3B] px-3 py-0.5 border-2 border-black inline-block">
-                          £{offer.currentAmount}M
-                        </div>
-                        <div className="text-[10px] font-black uppercase text-black/70 mt-0.5">
-                          STATUS: {offer.status}
-                        </div>
-                      </div>
-
-                      {/* Action buttons */}
-                      {isPendingOrCountered && (
-                        <div className="flex items-center gap-2 w-full sm:w-auto">
-                          <button
-                            onClick={() => setConfirmDealOffer(offer)}
-                            className="flex-1 sm:flex-none px-3 py-2 bg-[#00C853] hover:bg-black text-white font-mono font-black text-xs uppercase border-2 border-black brutal-shadow-sm cursor-pointer"
-                          >
-                            ACCEPT DEAL
-                          </button>
-
-                          <button
-                            onClick={() => handleOpenCounterModal(offer)}
-                            className="flex-1 sm:flex-none px-3 py-2 bg-[#FFD600] hover:bg-black hover:text-white text-black font-mono font-black text-xs uppercase border-2 border-black brutal-shadow-sm cursor-pointer"
-                          >
-                            COUNTER
-                          </button>
-
-                          <button
-                            onClick={() => handleRejectOffer(offer.id)}
-                            className="flex-1 sm:flex-none px-2.5 py-2 bg-[#FF1744] hover:bg-black text-white font-mono font-black text-xs uppercase border-2 border-black brutal-shadow-sm cursor-pointer"
-                          >
-                            REJECT
-                          </button>
+                      {isAlreadyTransferred && (
+                        <div className="mt-1 text-[9px] bg-[#E6FCFF] border border-black px-1.5 py-0.5 font-black uppercase">
+                          Sold to {origSale.teamName} (£{origSale.price}M)
                         </div>
                       )}
                     </div>
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
 
-      {/* TAB 3: MY OUTGOING OFFERS (PRD Section 39) */}
-      {activeTab === 'my_offers' && (
-        <div className="space-y-4 font-mono">
-          <div className="bg-white border-4 border-black brutal-shadow p-5">
-            <h2 className="text-xl font-heading font-black uppercase text-black mb-1">
-              MY OUTGOING OFFERS
-            </h2>
-            <p className="text-xs text-black/70 font-bold">
-              Track status of all private offers submitted to Bottom 6 franchises.
-            </p>
-          </div>
-
-          {myOutgoingOffers.length === 0 ? (
-            <div className="bg-white border-4 border-black brutal-shadow p-12 text-center">
-              <p className="text-sm font-bold text-black/70">You have no active outgoing offers.</p>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {myOutgoingOffers.map((offer) => (
-                <div
-                  key={offer.id}
-                  className="bg-white border-4 border-black brutal-shadow p-4 sm:p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4"
-                >
-                  <div className="flex items-center gap-4">
-                    <div className="w-14 h-16 border-2 border-black bg-[#FFF8E7] flex-shrink-0 flex items-center justify-center overflow-hidden">
-                      <img
-                        src={offer.playerPhoto}
-                        alt={offer.playerName}
-                        className="w-full h-full object-contain"
-                      />
+                  <div className="mt-4 pt-3 border-t-2 border-black">
+                    <div className="flex items-center justify-between text-xs mb-2">
+                      <span className="text-[10px] font-black text-black/70">
+                        {isAlreadyTransferred ? 'TRANSFER FEE' : 'AUCTION SOLD PRICE'}
+                      </span>
+                      <span className="font-black text-black">£{player.soldPrice}M</span>
                     </div>
 
-                    <div>
-                      <h3 className="font-heading font-black text-lg text-black uppercase">
-                        {offer.playerName}
-                      </h3>
-                      <div className="text-xs text-black/80 font-bold">
-                        SELLER: <strong className="text-[#FF6D00]">{offer.sellerTeamName}</strong>
-                      </div>
-                      <div className="text-[10px] text-black/60 mt-0.5">
-                        Created: {new Date(offer.createdAt).toLocaleDateString()} ·{' '}
-                        {offer.history.length} round(s)
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-4">
-                    <div className="text-right">
-                      <div className="text-[10px] text-black/60 font-black uppercase">
-                        OFFER VALUE
-                      </div>
-                      <div className="text-2xl font-heading font-black text-black bg-[#FFF8E7] px-3 py-0.5 border-2 border-black inline-block">
-                        £{offer.currentAmount}M
-                      </div>
-                      <div className="text-[10px] font-black uppercase text-black/70 mt-0.5">
-                        STATUS: {offer.status}
-                      </div>
-                    </div>
-
-                    {offer.status === 'COUNTERED' && (
+                    {isAdmin && (
                       <button
-                        onClick={() => setConfirmDealOffer(offer)}
-                        className="px-3 py-2 bg-[#00C853] hover:bg-black text-white font-mono font-black text-xs uppercase border-2 border-black brutal-shadow-sm cursor-pointer"
+                        onClick={() => handleOpenTransferModal(player)}
+                        disabled={!isMarketLive}
+                        className={`w-full py-2 text-xs font-black uppercase border-2 border-black brutal-shadow-sm flex items-center justify-center gap-1.5 transition-all ${
+                          isMarketLive
+                            ? 'bg-[#00E5FF] hover:bg-black hover:text-white text-black cursor-pointer'
+                            : 'bg-black/10 text-black/40 cursor-not-allowed'
+                        }`}
                       >
-                        ACCEPT COUNTER (£{offer.currentAmount}M)
-                      </button>
-                    )}
-
-                    {(offer.status === 'PENDING' || offer.status === 'COUNTERED') && (
-                      <button
-                        onClick={() => withdrawTransferOffer(offer.id)}
-                        className="px-3 py-2 bg-black text-white hover:bg-red-600 font-mono font-black text-xs uppercase border-2 border-black cursor-pointer"
-                      >
-                        WITHDRAW
+                        <ArrowRightLeft className="w-3.5 h-3.5" />
+                        <span>TRANSFER PLAYER</span>
                       </button>
                     )}
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+              );
+            })}
+          </div>
+        )}
+      </div>
 
-      {/* TAB 4: BEST NEGOTIATOR AWARD (PRD Section 41) */}
-      {activeTab === 'negotiator_award' && (
-        <div className="space-y-5 font-mono">
-          <div className="bg-[#FFD600] border-4 border-black brutal-shadow-lg p-6 sm:p-7 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+      {/* ADMIN DIRECT TRANSFER MODAL */}
+      {transferPlayer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 animate-fadeIn">
+          <form
+            onSubmit={handleConfirmTransfer}
+            className="relative w-full max-w-md bg-white border-4 border-black p-6 sm:p-7 brutal-shadow-xl space-y-4"
+          >
+            <div className="flex items-start justify-between pb-3 border-b-2 border-black">
+              <div>
+                <span className="bg-[#00E5FF] text-black font-black text-[10px] px-2 py-0.5 border border-black uppercase">
+                  EXECUTE PLAYER TRANSFER
+                </span>
+                <h3 className="text-2xl font-heading font-black text-black uppercase mt-1">
+                  {transferPlayer.name}
+                </h3>
+                <div className="text-xs text-black/70 font-bold mt-0.5">
+                  CURRENTLY OWNED BY: <strong className="text-black">{transferPlayer.soldToTeamName}</strong> (£
+                  {transferPlayer.soldPrice}M)
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTransferPlayer(null)}
+                className="p-1.5 bg-[#FF5CA8] hover:bg-black hover:text-white border-2 border-black font-bold cursor-pointer text-xs"
+              >
+                ✕
+              </button>
+            </div>
+
+            {(() => {
+              const origSale = resolveOriginalSale(transferPlayer);
+              return (
+                <div className="bg-[#FFF8E7] border-2 border-black p-3 text-xs space-y-1">
+                  <div className="font-bold text-black/80">
+                    Originally sold to <strong className="text-black">{origSale.teamName}</strong> at{' '}
+                    <strong className="text-black">£{origSale.price}M</strong>
+                  </div>
+                </div>
+              );
+            })()}
+
             <div>
-              <div className="flex items-center gap-2 mb-1">
-                <Trophy className="w-6 h-6 text-black" />
-                <span className="font-heading font-black text-xl text-black uppercase">
-                  BEST NEGOTIATOR AWARD TRACKER
-                </span>
-              </div>
-              <p className="text-xs sm:text-sm text-black font-bold max-w-2xl">
-                The Bottom 6 teams compete for the prestigious Best Negotiator Award. The team with the
-                highest cash purse when the Transfer Market closes wins!
-              </p>
-            </div>
-            <div className="bg-white border-3 border-black p-3 font-heading font-black text-center min-w-[140px]">
-              <div className="text-[10px] text-black/70 uppercase">CURRENT LEADER</div>
-              <div className="text-xl text-black uppercase">{bestNegotiators[0]?.teamName || '—'}</div>
-            </div>
-          </div>
-
-          <div className="bg-white border-4 border-black brutal-shadow overflow-x-auto">
-            <table className="w-full text-left font-mono text-xs border-collapse">
-              <thead>
-                <tr className="bg-black text-white font-black uppercase text-[11px]">
-                  <th className="p-3 border-r border-white/20">RANK</th>
-                  <th className="p-3 border-r border-white/20">BOTTOM 6 FRANCHISE</th>
-                  <th className="p-3 border-r border-white/20 text-right">STARTING PURSE</th>
-                  <th className="p-3 border-r border-white/20 text-right">CURRENT PURSE</th>
-                  <th className="p-3 border-r border-white/20 text-center">PLAYERS TRADED</th>
-                  <th className="p-3 text-center">AWARD STANDING</th>
-                </tr>
-              </thead>
-              <tbody>
-                {bestNegotiators.map((team, idx) => {
-                  const isLeader = idx === 0;
-                  return (
-                    <tr
-                      key={team.id}
-                      className={`border-b-2 border-black/15 ${
-                        isLeader ? 'bg-[#FFF8E7] font-black' : 'bg-white'
-                      }`}
-                    >
-                      <td className="p-3 border-r border-black/10 text-center text-sm font-black">
-                        {isLeader ? '👑 #1' : `#${idx + 1}`}
-                      </td>
-                      <td className="p-3 font-heading font-black text-base uppercase border-r border-black/10 flex items-center gap-2">
-                        <span
-                          className="w-3.5 h-3.5 inline-block border border-black"
-                          style={{ backgroundColor: team.color }}
-                        />
-                        <span>{team.teamName}</span>
-                      </td>
-                      <td className="p-3 text-right border-r border-black/10 text-black/70">
-                        £{team.startingBalance}M
-                      </td>
-                      <td className="p-3 text-right border-r border-black/10 font-heading font-black text-lg text-black">
-                        <span className="bg-[#B6FF3B] px-2 py-0.5 border border-black">
-                          £{team.remainingBalance}M
-                        </span>
-                      </td>
-                      <td className="p-3 text-center border-r border-black/10 font-bold">
-                        {team.boughtPlayers.length} active players
-                      </td>
-                      <td className="p-3 text-center font-bold">
-                        {isLeader ? (
-                          <span className="bg-[#FFD600] px-2 py-1 border border-black font-black uppercase text-[10px]">
-                            CURRENT TROPHY LEADER
-                          </span>
-                        ) : (
-                          <span className="text-black/60 font-bold">
-                            -£{(bestNegotiators[0].remainingBalance - team.remainingBalance).toFixed(1)}M behind
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL 1: SUBMIT OFFER MODAL */}
-      {selectedPlayerForOffer && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 animate-fadeIn">
-          <div className="relative w-full max-w-md bg-white border-4 border-black p-6 sm:p-7 brutal-shadow-xl font-mono">
-            <div className="flex items-start justify-between pb-3 border-b-2 border-black mb-4">
-              <div>
-                <span className="bg-[#B6FF3B] text-black font-mono font-black text-[10px] px-2 py-0.5 border border-black uppercase">
-                  CONFIDENTIAL OFFER
-                </span>
-                <h3 className="text-2xl font-heading font-black text-black uppercase mt-1">
-                  {selectedPlayerForOffer.name}
-                </h3>
-                <div className="text-xs text-black/70 font-bold">
-                  SELLER: {selectedPlayerForOffer.soldToTeamName}
-                </div>
-              </div>
-              <button
-                onClick={() => setSelectedPlayerForOffer(null)}
-                className="p-1.5 bg-[#FF5CA8] hover:bg-black hover:text-white border-2 border-black font-bold cursor-pointer text-xs"
+              <label className="block text-xs font-black uppercase text-black mb-1.5">
+                TRANSFER TO FRANCHISE:
+              </label>
+              <select
+                value={destinationTeamId}
+                onChange={(e) => setDestinationTeamId(e.target.value)}
+                className="w-full p-2.5 bg-[#FFF8E7] border-2 border-black font-bold text-xs focus:outline-none"
+                required
               >
-                ✕
+                {teams
+                  .filter((t) => t.id !== transferPlayer.soldToTeamId)
+                  .map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.teamName} (Purse: £{t.remainingBalance}M · Squad: {t.boughtPlayers.length}/
+                      {t.maxSquadSize})
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-black uppercase text-black mb-1.5">
+                TRANSFER FEE (£M):
+              </label>
+              <div className="flex items-center gap-2">
+                <span className="text-2xl font-heading font-black">£</span>
+                <input
+                  type="number"
+                  min="1"
+                  step="0.5"
+                  value={transferAmount}
+                  onChange={(e) => setTransferAmount(Number(e.target.value))}
+                  className="w-full text-2xl font-heading font-black py-2 px-3 border-3 border-black bg-[#FFF8E7] focus:outline-none focus:bg-white"
+                  required
+                />
+                <span className="text-2xl font-heading font-black">M</span>
+              </div>
+            </div>
+
+            {destinationTeamId && (() => {
+              const dest = teams.find((t) => t.id === destinationTeamId);
+              if (!dest) return null;
+              return (
+                <div className="flex items-center justify-between bg-[#FFFDF0] border-2 border-black p-2.5 text-[11px]">
+                  <div className="flex items-center gap-2 font-black uppercase">
+                    <TeamLogo logo={dest.logo} name={dest.teamName} size="xs" className="w-5 h-5" />
+                    <span>{dest.teamName}</span>
+                  </div>
+                  <span className="font-bold">
+                    Remaining Purse: <strong>£{dest.remainingBalance}M</strong>
+                  </span>
+                </div>
+              );
+            })()}
+
+            {transferError && (
+              <div className="p-2.5 bg-red-100 border-2 border-red-600 text-red-700 font-bold text-xs">
+                {transferError}
+              </div>
+            )}
+
+            <div className="pt-3 border-t-2 border-black flex gap-3">
+              <button
+                type="button"
+                onClick={() => setTransferPlayer(null)}
+                className="flex-1 py-2.5 border-2 border-black font-heading font-black text-xs uppercase bg-[#FFF8E7] hover:bg-black/10 cursor-pointer"
+              >
+                CANCEL
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="flex-1 py-2.5 bg-[#00C853] hover:bg-black text-white font-heading font-black text-xs uppercase border-2 border-black brutal-shadow-sm cursor-pointer transition-colors"
+              >
+                {isSubmitting ? 'TRANSFERRING...' : 'CONFIRM TRANSFER'}
               </button>
             </div>
-
-            <div className="space-y-4">
-              {offerActionError && (
-                <div className="bg-red-100 border-2 border-red-600 text-red-700 p-2 font-bold text-xs">
-                  {offerActionError}
-                </div>
-              )}
-              <div className="bg-[#FFF8E7] border-2 border-black p-3 text-xs">
-                <div className="flex justify-between text-black/70 font-bold">
-                  <span>YOUR AVAILABLE PURSE:</span>
-                  <span className="font-black text-black">£{myTeam?.remainingBalance ?? 500}M</span>
-                </div>
-                <div className="flex justify-between text-black/70 font-bold mt-1">
-                  <span>AUCTION PURCHASE PRICE:</span>
-                  <span className="font-black text-black">
-                    £{selectedPlayerForOffer.soldPrice || selectedPlayerForOffer.basePrice}M
-                  </span>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-black uppercase text-black mb-1.5">
-                  ENTER MONETARY OFFER (£M):
-                </label>
-                <div className="flex items-center gap-2">
-                  <span className="text-2xl font-heading font-black">£</span>
-                  <input
-                    type="number"
-                    min="1"
-                    max={myTeam?.remainingBalance ?? 500}
-                    value={offerAmount}
-                    onChange={(e) => setOfferAmount(Number(e.target.value))}
-                    className="w-full text-2xl font-heading font-black py-2 px-3 border-3 border-black bg-[#FFF8E7] focus:outline-none focus:bg-white"
-                  />
-                  <span className="text-2xl font-heading font-black">M</span>
-                </div>
-              </div>
-
-              {offerError && (
-                <div className="p-2.5 bg-red-100 border-2 border-red-600 text-red-700 font-bold text-xs">
-                  {offerError}
-                </div>
-              )}
-
-              <div className="pt-3 border-t-2 border-black flex gap-3">
-                <button
-                  onClick={() => setSelectedPlayerForOffer(null)}
-                  className="flex-1 py-2.5 border-2 border-black font-heading font-black text-xs uppercase bg-[#FFF8E7] hover:bg-black/10 cursor-pointer"
-                >
-                  CANCEL
-                </button>
-                <button
-                  onClick={handleSubmitOffer}
-                  disabled={isSubmitting}
-                  className="flex-1 py-2.5 bg-[#3D5AFE] hover:bg-black text-white font-heading font-black text-xs uppercase border-2 border-black brutal-shadow-sm cursor-pointer transition-colors"
-                >
-                  {isSubmitting ? 'TRANSMITTING...' : 'SEND PRIVATE OFFER'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL 2: COUNTER OFFER MODAL */}
-      {selectedOfferForCounter && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 animate-fadeIn">
-          <div className="relative w-full max-w-md bg-white border-4 border-black p-6 sm:p-7 brutal-shadow-xl font-mono">
-            <div className="flex items-start justify-between pb-3 border-b-2 border-black mb-4">
-              <div>
-                <span className="bg-[#FFD600] text-black font-mono font-black text-[10px] px-2 py-0.5 border border-black uppercase">
-                  COUNTER-PROPOSAL
-                </span>
-                <h3 className="text-2xl font-heading font-black text-black uppercase mt-1">
-                  {selectedOfferForCounter.playerName}
-                </h3>
-                <div className="text-xs text-black/70 font-bold">
-                  BUYER: {selectedOfferForCounter.buyerTeamName}
-                </div>
-              </div>
-              <button
-                onClick={() => setSelectedOfferForCounter(null)}
-                className="p-1.5 bg-[#FF5CA8] hover:bg-black hover:text-white border-2 border-black font-bold cursor-pointer text-xs"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="space-y-4">
-              <div className="bg-[#FFF8E7] border-2 border-black p-3 text-xs">
-                <div className="flex justify-between font-bold">
-                  <span>THEIR CURRENT OFFER:</span>
-                  <span className="font-black text-black">£{selectedOfferForCounter.currentAmount}M</span>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-black uppercase text-black mb-1.5">
-                  YOUR COUNTER AMOUNT (£M):
-                </label>
-                <div className="flex items-center gap-2">
-                  <span className="text-2xl font-heading font-black">£</span>
-                  <input
-                    type="number"
-                    min="1"
-                    value={counterAmount}
-                    onChange={(e) => setCounterAmount(Number(e.target.value))}
-                    className="w-full text-2xl font-heading font-black py-2 px-3 border-3 border-black bg-[#FFF8E7] focus:outline-none focus:bg-white"
-                  />
-                  <span className="text-2xl font-heading font-black">M</span>
-                </div>
-              </div>
-
-              <div className="pt-3 border-t-2 border-black flex gap-3">
-                <button
-                  onClick={() => setSelectedOfferForCounter(null)}
-                  className="flex-1 py-2.5 border-2 border-black font-heading font-black text-xs uppercase bg-[#FFF8E7] hover:bg-black/10 cursor-pointer"
-                >
-                  CANCEL
-                </button>
-                <button
-                  onClick={handleSubmitCounter}
-                  className="flex-1 py-2.5 bg-[#FF6D00] hover:bg-black text-white font-heading font-black text-xs uppercase border-2 border-black brutal-shadow-sm cursor-pointer transition-colors"
-                >
-                  SUBMIT COUNTER
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL 3: CONFIRM DEAL MODAL (PRD Section 35) */}
-      {confirmDealOffer && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 animate-fadeIn">
-          <div className="relative w-full max-w-md bg-white border-4 border-black p-6 sm:p-7 brutal-shadow-xl font-mono">
-            <div className="text-center pb-4 border-b-2 border-black mb-4">
-              <span className="bg-[#B6FF3B] text-black font-mono font-black text-xs px-2.5 py-0.5 border border-black uppercase">
-                PRD PROTOCOL CONFIRMATION
-              </span>
-              <h3 className="text-2xl font-heading font-black text-black uppercase mt-2">
-                CONFIRM TRANSFER DEAL
-              </h3>
-            </div>
-
-            <div className="space-y-4 text-center">
-              <div className="p-4 bg-[#FFF8E7] border-2 border-black space-y-2">
-                <div className="font-heading font-black text-xl uppercase text-black">
-                  {confirmDealOffer.playerName}
-                </div>
-
-                <div className="flex items-center justify-center gap-3 text-xs font-black uppercase text-black">
-                  <span className="bg-[#FF6D00] text-white px-2 py-0.5 border border-black">
-                    {confirmDealOffer.sellerTeamName}
-                  </span>
-                  <span>➔</span>
-                  <span className="bg-[#3D5AFE] text-white px-2 py-0.5 border border-black">
-                    {confirmDealOffer.buyerTeamName}
-                  </span>
-                </div>
-
-                <div className="pt-2">
-                  <div className="text-[10px] text-black/70 font-black uppercase">
-                    AGREED TRANSFER FEE
-                  </div>
-                  <div className="text-3xl font-heading font-black text-black mt-0.5">
-                    £{confirmDealOffer.currentAmount}M
-                  </div>
-                </div>
-              </div>
-
-              <p className="text-xs text-black/70 font-bold">
-                Upon confirmation, £{confirmDealOffer.currentAmount}M will be atomically transferred,
-                squads updated, and all competing offers closed.
-              </p>
-
-              <div className="pt-2 flex gap-3">
-                <button
-                  onClick={() => setConfirmDealOffer(null)}
-                  className="flex-1 py-2.5 border-2 border-black font-heading font-black text-xs uppercase bg-[#FFF8E7] hover:bg-black/10 cursor-pointer"
-                >
-                  CANCEL
-                </button>
-                <button
-                  onClick={handleConfirmDeal}
-                  className="flex-1 py-2.5 bg-[#00C853] hover:bg-black text-white font-heading font-black text-xs uppercase border-2 border-black brutal-shadow-sm cursor-pointer transition-colors"
-                >
-                  CONFIRM DEAL
-                </button>
-              </div>
-            </div>
-          </div>
+          </form>
         </div>
       )}
     </div>

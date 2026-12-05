@@ -1175,12 +1175,15 @@ app.get('/api/state', async (req: Request, res: Response) => {
       soldTimestamp: now,
     });
 
-    // Update player status
+    // Update player status & record original auction purchase
     player.status = 'sold';
     player.soldPrice = finalPrice;
     player.soldToTeamId = team.id;
     player.soldToTeamName = team.teamName;
     player.soldTimestamp = now;
+    player.originalSoldPrice = finalPrice;
+    player.originalSoldToTeamId = team.id;
+    player.originalSoldToTeamName = team.teamName;
 
     // Record in transaction audit log
     const txRecord: TransactionRecord = {
@@ -1192,7 +1195,7 @@ app.get('/api/state', async (req: Request, res: Response) => {
       amount: finalPrice,
       transactionType: 'AUCTION',
       timestamp: now,
-      notes: `Auction Gavel: Base £${player.basePrice}M → Sold £${finalPrice}M`,
+      notes: `${player.name} was sold to ${team.teamName} at £${finalPrice}M`,
     };
     auctionState.transactions.unshift(txRecord);
 
@@ -1401,6 +1404,9 @@ app.get('/api/state', async (req: Request, res: Response) => {
     player.soldPrice = newPrice;
     player.soldToTeamId = targetTeam.id;
     player.soldToTeamName = targetTeam.teamName;
+    player.originalSoldPrice = newPrice;
+    player.originalSoldToTeamId = targetTeam.id;
+    player.originalSoldToTeamName = targetTeam.teamName;
 
     // Log admin correction transaction
     const txCorrection: TransactionRecord = {
@@ -1422,188 +1428,80 @@ app.get('/api/state', async (req: Request, res: Response) => {
     res.json({ success: true, player, transactions: auctionState.transactions });
   });
 
-  // TRANSFER MARKET: Top 4 sends monetary offer to Bottom 6 player
-  app.post('/api/transfer/offer', async (req: Request, res: Response) => {
+  // TRANSFER MARKET: Admin executes a direct transfer between franchises when window is open
+  app.post('/api/transfer/execute', async (req: Request, res: Response) => {
     await ensureStateLoaded(true);
     if (auctionState.globalState !== 'TRANSFER_MARKET_LIVE') {
-      return res.status(403).json({ error: 'Transfer market is not currently open' });
-    }
-
-    const { playerId, buyerTeamId, amount } = req.body;
-    const offerAmount = Number(amount);
-
-    if (isNaN(offerAmount) || offerAmount <= 0) {
-      return res.status(400).json({ error: 'Valid transfer offer amount is required' });
-    }
-
-    const buyer = auctionState.teams.find((t) => t.id === buyerTeamId);
-    if (!buyer || buyer.qualificationStatus !== 'TOP_4') {
-      return res.status(403).json({ error: 'Only Top 4 teams can submit purchase offers' });
-    }
-
-    if (buyer.remainingBalance < offerAmount) {
-      return res.status(400).json({
-        error: `Insufficient purse! Your franchise has £${buyer.remainingBalance}M remaining.`,
+      return res.status(403).json({
+        error: 'Transfer market window is closed. Open the transfer market window first.',
       });
     }
 
-    if (buyer.boughtPlayers.length >= buyer.maxSquadSize) {
-      return res.status(400).json({
-        error: `Squad is at capacity (${buyer.maxSquadSize} players).`,
-      });
+    const { playerId, toTeamId, amount } = req.body;
+    const transferFee = Number(amount);
+
+    if (!playerId || !toTeamId) {
+      return res.status(400).json({ error: 'Player and destination team are required' });
+    }
+
+    if (isNaN(transferFee) || transferFee <= 0) {
+      return res.status(400).json({ error: 'Valid transfer amount (£M) is required' });
     }
 
     const player = auctionState.players.find((p) => p.id === playerId);
-    if (!player || (player.status !== 'transfer_available' && player.status !== 'sold')) {
-      return res.status(404).json({ error: 'Player is not eligible for transfer' });
+    if (
+      !player ||
+      (player.status !== 'sold' && player.status !== 'transferred' && player.status !== 'transfer_available') ||
+      !player.soldToTeamId
+    ) {
+      return res.status(404).json({ error: 'Only sold/owned players can be transferred' });
     }
 
-    const seller = auctionState.teams.find((t) => t.id === player.soldToTeamId);
-    if (!seller || seller.qualificationStatus !== 'BOTTOM_6') {
-      return res.status(400).json({ error: 'Can only purchase players owned by Bottom 6 franchises' });
+    const fromTeam = auctionState.teams.find((t) => t.id === player.soldToTeamId);
+    const toTeam = auctionState.teams.find((t) => t.id === toTeamId);
+
+    if (!fromTeam || !toTeam) {
+      return res.status(404).json({ error: 'Source or destination team not found' });
     }
 
-    // Check if buyer already has an active offer for this player
-    const existing = auctionState.transferOffers.find(
-      (o) =>
-        o.playerId === player.id &&
-        o.buyerTeamId === buyer.id &&
-        (o.status === 'PENDING' || o.status === 'COUNTERED')
+    if (fromTeam.id === toTeam.id) {
+      return res.status(400).json({ error: `${player.name} is already owned by ${toTeam.teamName}` });
+    }
+
+    if (toTeam.remainingBalance < transferFee) {
+      return res.status(400).json({
+        error: `Insufficient purse! ${toTeam.teamName} has £${toTeam.remainingBalance}M remaining.`,
+      });
+    }
+
+    if (toTeam.boughtPlayers.length >= toTeam.maxSquadSize) {
+      return res.status(400).json({
+        error: `${toTeam.teamName} squad is full (${toTeam.maxSquadSize} max).`,
+      });
+    }
+
+    const now = new Date().toISOString();
+    const prevPrice = Number(player.soldPrice || player.basePrice);
+
+    // Resolve original auction team & price (stored on player, or in auction transactions, or current owner)
+    const auctionTx = auctionState.transactions.find(
+      (tx) => tx.playerId === player.id && tx.transactionType === 'AUCTION'
     );
+    const origTeamId = player.originalSoldToTeamId || auctionTx?.buyerTeamId || fromTeam.id;
+    const origTeamName = player.originalSoldToTeamName || auctionTx?.buyerTeamName || fromTeam.teamName;
+    const origPrice = player.originalSoldPrice ?? auctionTx?.amount ?? prevPrice;
 
-    const now = new Date().toISOString();
-    const entry = {
-      id: `neg-${Date.now()}`,
-      senderTeamId: buyer.id,
-      senderTeamName: buyer.teamName,
-      amount: offerAmount,
-      actionType: 'OFFER' as const,
-      timestamp: now,
-    };
+    player.originalSoldToTeamId = origTeamId;
+    player.originalSoldToTeamName = origTeamName;
+    player.originalSoldPrice = origPrice;
 
-    if (existing) {
-      existing.currentAmount = offerAmount;
-      existing.status = 'PENDING';
-      existing.history.push(entry);
-      existing.updatedAt = now;
-    } else {
-      const newOffer: TransferOffer = {
-        id: `offer-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-        playerId: player.id,
-        playerName: player.name,
-        playerPhoto: player.photo,
-        playerRating: player.stats.overall,
-        playerPosition: player.position,
-        buyerTeamId: buyer.id,
-        buyerTeamName: buyer.teamName,
-        sellerTeamId: seller.id,
-        sellerTeamName: seller.teamName,
-        currentAmount: offerAmount,
-        status: 'PENDING',
-        history: [entry],
-        createdAt: now,
-        updatedAt: now,
-      };
-      auctionState.transferOffers.unshift(newOffer);
-    }
+    // 1. Atomic purse transfer
+    toTeam.remainingBalance = Number((toTeam.remainingBalance - transferFee).toFixed(1));
+    fromTeam.remainingBalance = Number((fromTeam.remainingBalance + transferFee).toFixed(1));
 
-    broadcast('TRANSFER_OFFER_UPDATED', { playerId: player.id });
-    await broadcastStateUpdate();
-    res.json({ success: true, message: 'Transfer offer submitted successfully' });
-  });
-
-  // TRANSFER MARKET: Seller Counters with new price
-  app.post('/api/transfer/counter', async (req: Request, res: Response) => {
-    await ensureStateLoaded(true);
-    if (auctionState.globalState !== 'TRANSFER_MARKET_LIVE') {
-      return res.status(403).json({ error: 'Transfer market is not currently open' });
-    }
-
-    const { offerId, sellerTeamId, amount } = req.body;
-    const counterAmount = Number(amount);
-
-    if (isNaN(counterAmount) || counterAmount <= 0) {
-      return res.status(400).json({ error: 'Valid counter amount is required' });
-    }
-
-    const offer = auctionState.transferOffers.find((o) => o.id === offerId);
-    if (!offer || (offer.status !== 'PENDING' && offer.status !== 'COUNTERED')) {
-      return res.status(404).json({ error: 'Active transfer offer not found' });
-    }
-
-    if (offer.sellerTeamId !== sellerTeamId) {
-      return res.status(403).json({ error: 'Unauthorized seller' });
-    }
-
-    const now = new Date().toISOString();
-    offer.currentAmount = counterAmount;
-    offer.status = 'COUNTERED';
-    offer.history.push({
-      id: `neg-${Date.now()}`,
-      senderTeamId: sellerTeamId,
-      senderTeamName: offer.sellerTeamName,
-      amount: counterAmount,
-      actionType: 'COUNTER',
-      timestamp: now,
-    });
-    offer.updatedAt = now;
-
-    broadcast('TRANSFER_OFFER_UPDATED', { offerId });
-    await broadcastStateUpdate();
-    res.json({ success: true, offer });
-  });
-
-  // TRANSFER MARKET: Accept Offer and Confirm Deal
-  app.post('/api/transfer/accept', async (req: Request, res: Response) => {
-    await ensureStateLoaded(true);
-    if (auctionState.globalState !== 'TRANSFER_MARKET_LIVE') {
-      return res.status(403).json({ error: 'Transfer market is not currently open' });
-    }
-
-    const { offerId, teamId } = req.body;
-    const offer = auctionState.transferOffers.find((o) => o.id === offerId);
-    if (!offer || (offer.status !== 'PENDING' && offer.status !== 'COUNTERED')) {
-      return res.status(404).json({ error: 'Active transfer offer not found' });
-    }
-
-    // Either buyer or seller can accept the pending/countered terms
-    if (offer.buyerTeamId !== teamId && offer.sellerTeamId !== teamId) {
-      return res.status(403).json({ error: 'Unauthorized party' });
-    }
-
-    const buyer = auctionState.teams.find((t) => t.id === offer.buyerTeamId);
-    const seller = auctionState.teams.find((t) => t.id === offer.sellerTeamId);
-    const player = auctionState.players.find((p) => p.id === offer.playerId);
-
-    if (!buyer || !seller || !player) {
-      return res.status(404).json({ error: 'Buyer, seller or player not found' });
-    }
-
-    const transferFee = offer.currentAmount;
-
-    // Validate Buyer Purse
-    if (buyer.remainingBalance < transferFee) {
-      return res.status(400).json({
-        error: `Buyer has insufficient purse (£${buyer.remainingBalance}M remaining).`,
-      });
-    }
-
-    // Validate Buyer Squad Limit
-    if (buyer.boughtPlayers.length >= buyer.maxSquadSize) {
-      return res.status(400).json({
-        error: `Buyer squad limit reached (${buyer.maxSquadSize} max).`,
-      });
-    }
-
-    const now = new Date().toISOString();
-
-    // 1. Deduct fee from buyer, add to seller
-    buyer.remainingBalance = Number((buyer.remainingBalance - transferFee).toFixed(1));
-    seller.remainingBalance = Number((seller.remainingBalance + transferFee).toFixed(1));
-
-    // 2. Remove player from seller squad, add to buyer squad
-    seller.boughtPlayers = seller.boughtPlayers.filter((p) => p.playerId !== player.id);
-    buyer.boughtPlayers.push({
+    // 2. Move player between squads
+    fromTeam.boughtPlayers = fromTeam.boughtPlayers.filter((p) => p.playerId !== player.id);
+    toTeam.boughtPlayers.push({
       playerId: player.id,
       playerName: player.name,
       playerPhoto: player.photo,
@@ -1616,114 +1514,45 @@ app.get('/api/state', async (req: Request, res: Response) => {
     // 3. Update player ownership & status
     player.status = 'transferred';
     player.soldPrice = transferFee;
-    player.soldToTeamId = buyer.id;
-    player.soldToTeamName = buyer.teamName;
+    player.soldToTeamId = toTeam.id;
+    player.soldToTeamName = toTeam.teamName;
     player.soldTimestamp = now;
 
-    // 4. Update this offer to ACCEPTED
-    offer.status = 'ACCEPTED';
-    offer.history.push({
-      id: `neg-${Date.now()}`,
-      senderTeamId: teamId,
-      senderTeamName: teamId === buyer.id ? buyer.teamName : seller.teamName,
-      amount: transferFee,
-      actionType: 'ACCEPT',
-      timestamp: now,
-    });
-    offer.updatedAt = now;
+    // 4. Record transfer log with original sold team + transfer destination & price
+    const transferSummary =
+      origTeamName === fromTeam.teamName
+        ? `${player.name} was sold to ${origTeamName} at £${origPrice}M and now transferred to ${toTeam.teamName} at £${transferFee}M`
+        : `${player.name} was sold to ${origTeamName} at £${origPrice}M (from ${fromTeam.teamName} at £${prevPrice}M) and now transferred to ${toTeam.teamName} at £${transferFee}M`;
 
-    // 5. Close competing offers for this player
-    for (const otherOffer of auctionState.transferOffers) {
-      if (otherOffer.id !== offer.id && otherOffer.playerId === player.id && (otherOffer.status === 'PENDING' || otherOffer.status === 'COUNTERED')) {
-        otherOffer.status = 'EXPIRED';
-        otherOffer.history.push({
-          id: `neg-${Date.now()}`,
-          senderTeamId: 'system',
-          senderTeamName: 'Transfer Market Protocol',
-          amount: otherOffer.currentAmount,
-          actionType: 'WITHDRAW',
-          timestamp: now,
-        });
-      }
-    }
-
-    // 6. Record transaction in audit log
     const txTransfer: TransactionRecord = {
-      id: `tx-tf-${Date.now()}`,
+      id: `tx-tf-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       playerId: player.id,
       playerName: player.name,
-      buyerTeamId: buyer.id,
-      buyerTeamName: buyer.teamName,
-      sellerTeamId: seller.id,
-      sellerTeamName: seller.teamName,
+      buyerTeamId: toTeam.id,
+      buyerTeamName: toTeam.teamName,
+      sellerTeamId: fromTeam.id,
+      sellerTeamName: fromTeam.teamName,
+      originalTeamName: origTeamName,
+      originalPrice: origPrice,
       amount: transferFee,
       transactionType: 'TRANSFER',
       timestamp: now,
-      notes: `Transfer Agreed: ${seller.teamName} → ${buyer.teamName} for £${transferFee}M`,
+      notes: transferSummary,
     };
     auctionState.transactions.unshift(txTransfer);
 
     broadcast('TRANSFER_CONFIRMED', {
-      transferOffer: offer,
       transaction: txTransfer,
-      buyerPurse: buyer.remainingBalance,
-      sellerPurse: seller.remainingBalance,
+      buyerPurse: toTeam.remainingBalance,
+      sellerPurse: fromTeam.remainingBalance,
     });
     await broadcastStateUpdate();
 
-    res.json({ success: true, message: 'Transfer successfully confirmed and executed!' });
-  });
-
-  // TRANSFER MARKET: Reject Offer
-  app.post('/api/transfer/reject', async (req: Request, res: Response) => {
-    await ensureStateLoaded(true);
-    const { offerId, teamId } = req.body;
-    const offer = auctionState.transferOffers.find((o) => o.id === offerId);
-    if (!offer) {
-      return res.status(404).json({ error: 'Offer not found' });
-    }
-
-    const now = new Date().toISOString();
-    offer.status = 'REJECTED';
-    offer.history.push({
-      id: `neg-${Date.now()}`,
-      senderTeamId: teamId,
-      senderTeamName: teamId === offer.sellerTeamId ? offer.sellerTeamName : offer.buyerTeamName,
-      amount: offer.currentAmount,
-      actionType: 'REJECT',
-      timestamp: now,
+    res.json({
+      success: true,
+      transaction: txTransfer,
+      message: transferSummary,
     });
-    offer.updatedAt = now;
-
-    broadcast('TRANSFER_OFFER_UPDATED', { offerId });
-    await broadcastStateUpdate();
-    res.json({ success: true, offer });
-  });
-
-  // TRANSFER MARKET: Withdraw Offer
-  app.post('/api/transfer/withdraw', async (req: Request, res: Response) => {
-    await ensureStateLoaded(true);
-    const { offerId, buyerTeamId } = req.body;
-    const offer = auctionState.transferOffers.find((o) => o.id === offerId);
-    if (!offer || offer.buyerTeamId !== buyerTeamId) {
-      return res.status(403).json({ error: 'Unauthorized to withdraw this offer' });
-    }
-
-    const now = new Date().toISOString();
-    offer.status = 'WITHDRAWN';
-    offer.history.push({
-      id: `neg-${Date.now()}`,
-      senderTeamId: buyerTeamId,
-      senderTeamName: offer.buyerTeamName,
-      amount: offer.currentAmount,
-      actionType: 'WITHDRAW',
-      timestamp: now,
-    });
-    offer.updatedAt = now;
-
-    broadcast('TRANSFER_OFFER_UPDATED', { offerId });
-    await broadcastStateUpdate();
-    res.json({ success: true, offer });
   });
 
   // ADMIN: Reset Auction & Return to Fresh State
@@ -1749,6 +1578,9 @@ app.get('/api/state', async (req: Request, res: Response) => {
       delete player.soldToTeamId;
       delete player.soldToTeamName;
       delete player.soldTimestamp;
+      delete player.originalSoldPrice;
+      delete player.originalSoldToTeamId;
+      delete player.originalSoldToTeamName;
       const init = INITIAL_PLAYERS.find((p) => p.id === player.id);
       if (init) {
         player.stats = { ...init.stats };

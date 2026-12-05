@@ -80,7 +80,7 @@ export const TransactionsAuditView: React.FC = () => {
             TRANSACTION HISTORY & AUDIT
           </h1>
           <p className="text-xs sm:text-sm text-black/80 font-bold mt-1">
-            Immutable log of auction hammer purchases, transfer market contracts, and administrative adjustments.
+            Immutable log of auction hammer sales, player transfers, and administrative adjustments.
           </p>
         </div>
 
@@ -187,7 +187,7 @@ export const TransactionsAuditView: React.FC = () => {
                   <td className="p-3 border-r border-black/10 text-right font-heading font-black text-sm text-black">
                     £{tx.amount}M
                   </td>
-                  <td className="p-3 text-[11px] text-black/80 font-bold truncate max-w-xs">
+                  <td className="p-3 text-[11px] text-black/80 font-bold min-w-[240px]">
                     {tx.notes || '—'}
                   </td>
                 </tr>

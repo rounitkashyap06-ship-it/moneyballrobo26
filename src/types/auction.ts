@@ -48,6 +48,9 @@ export interface Player {
   soldToTeamId?: string;
   soldToTeamName?: string;
   soldTimestamp?: string;
+  originalSoldPrice?: number;
+  originalSoldToTeamId?: string;
+  originalSoldToTeamName?: string;
   setId?: number;
   setName?: string;
   orderInSet?: number;
@@ -162,6 +165,8 @@ export interface TransactionRecord {
   buyerTeamName: string;
   sellerTeamId?: string;
   sellerTeamName?: string;
+  originalTeamName?: string;
+  originalPrice?: number;
   amount: number;
   transactionType: TransactionType;
   timestamp: string;
