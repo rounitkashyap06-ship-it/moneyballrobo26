@@ -612,6 +612,12 @@ export const AuctionProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!res.ok) {
         return { success: false, error: data.error || 'Failed to update transaction' };
       }
+      if (data.state) {
+        lastStateVersionRef.current = data.state.lastUpdated || '';
+        setState(data.state);
+      } else {
+        await refreshState();
+      }
       return { success: true };
     } catch {
       return { success: false, error: 'Network error' };
@@ -661,8 +667,13 @@ export const AuctionProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!res.ok) {
         return { success: false, error: data.error || 'Transfer failed' };
       }
+      if (data.state) {
+        lastStateVersionRef.current = data.state.lastUpdated || '';
+        setState(data.state);
+      } else {
+        await refreshState();
+      }
       soundEffects.playSoldCelebration();
-      await refreshState();
       return { success: true };
     } catch {
       return { success: false, error: 'Network error executing transfer' };

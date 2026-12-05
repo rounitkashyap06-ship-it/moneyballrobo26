@@ -234,6 +234,36 @@ export const TransferMarketView: React.FC = () => {
         </div>
       )}
 
+      {/* FRANCHISE PURSES & SQUADS LIVE SNAPSHOT */}
+      <div className="bg-white border-4 border-black brutal-shadow p-4 space-y-3">
+        <div className="flex items-center justify-between pb-2 border-b-2 border-black">
+          <span className="font-heading font-black text-sm uppercase text-black">
+            LIVE FRANCHISE PURSES &amp; SQUAD COUNTS
+          </span>
+          <span className="text-[10px] font-black uppercase text-black/70">
+            UPDATES AUTOMATICALLY AFTER EVERY TRANSFER
+          </span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+          {teams.map((t) => (
+            <div key={t.id} className="bg-[#FFF8E7] border-2 border-black p-2.5 space-y-1">
+              <div className="flex items-center gap-1.5">
+                <TeamLogo logo={t.logo} name={t.teamName} size="xs" className="w-4 h-4 flex-shrink-0" />
+                <span className="font-heading font-black text-[11px] uppercase truncate">{t.teamName}</span>
+              </div>
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="bg-[#B6FF3B] px-1.5 py-0.2 border border-black font-black">
+                  £{t.remainingBalance}M
+                </span>
+                <span className="font-bold text-black/80">
+                  {t.boughtPlayers.length}/{t.maxSquadSize}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
       {/* AUCTION & TRANSFER LOG SECTION */}
       <div className="bg-white border-4 border-black brutal-shadow-lg p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b-2 border-black">
@@ -564,16 +594,30 @@ export const TransferMarketView: React.FC = () => {
 
             {destinationTeamId && (() => {
               const dest = teams.find((t) => t.id === destinationTeamId);
+              const seller = teams.find((t) => t.id === transferPlayer.soldToTeamId);
               if (!dest) return null;
+              const fee = Number(transferAmount) || 0;
+              const destAfter = Number((dest.remainingBalance - fee).toFixed(1));
+              const sellerAfter = seller ? Number((seller.remainingBalance + fee).toFixed(1)) : null;
               return (
-                <div className="flex items-center justify-between bg-[#FFFDF0] border-2 border-black p-2.5 text-[11px]">
-                  <div className="flex items-center gap-2 font-black uppercase">
-                    <TeamLogo logo={dest.logo} name={dest.teamName} size="xs" className="w-5 h-5" />
-                    <span>{dest.teamName}</span>
+                <div className="bg-[#FFFDF0] border-2 border-black p-2.5 text-[11px] space-y-1.5">
+                  {seller && (
+                    <div className="flex items-center justify-between">
+                      <span className="font-black uppercase">FROM: {seller.teamName}</span>
+                      <span className="font-bold">
+                        £{seller.remainingBalance}M ➔ <strong>£{sellerAfter}M</strong>
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 font-black uppercase">
+                      <TeamLogo logo={dest.logo} name={dest.teamName} size="xs" className="w-5 h-5" />
+                      <span>TO: {dest.teamName}</span>
+                    </div>
+                    <span className={`font-bold ${destAfter < 0 ? 'text-red-600' : ''}`}>
+                      £{dest.remainingBalance}M ➔ <strong>£{destAfter}M</strong>
+                    </span>
                   </div>
-                  <span className="font-bold">
-                    Remaining Purse: <strong>£{dest.remainingBalance}M</strong>
-                  </span>
                 </div>
               );
             })()}

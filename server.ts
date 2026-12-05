@@ -340,18 +340,17 @@ function broadcast(eventType: string, data: any) {
 
 let stateLoadedFromDb = false;
 let localBootstrapLoaded = false;
+let lastDbFetchTime = 0;
+const DB_CACHE_TTL_MS = 600;
 let authoritativeLoadPromise: Promise<void> | null = null;
 
 // Auction mutations must be serialized. Without this queue, two fast requests can both
 // read the same lot, mutate separate snapshots, and let the slower persistence write win.
 let mutationTail: Promise<void> = Promise.resolve();
 
-// Persistence is deliberately decoupled from the live auction path. The latest snapshot
-// is always broadcast immediately; Supabase writes run one-at-a-time and coalesce bursts
-// of bids/stage changes into the newest state.
 let localStateRevision = 0;
 let persistedStateRevision = 0;
-let persistenceWorkerRunning = false;
+let persistenceWorkerPromise: Promise<void> | null = null;
 let pendingPersistence: { revision: number; json: string } | null = null;
 
 function isStateMutation(req: Request): boolean {
@@ -370,51 +369,53 @@ async function acquireMutationLock(): Promise<() => void> {
 }
 
 async function flushPersistenceQueue(): Promise<void> {
-  if (persistenceWorkerRunning) return;
-  persistenceWorkerRunning = true;
+  if (persistenceWorkerPromise) {
+    return persistenceWorkerPromise;
+  }
 
-  try {
-    while (pendingPersistence) {
-      const snapshot = pendingPersistence;
-      pendingPersistence = null;
+  persistenceWorkerPromise = (async () => {
+    try {
+      while (pendingPersistence) {
+        const snapshot = pendingPersistence;
+        pendingPersistence = null;
 
-      // File persistence is also off the request path; the in-memory state is the
-      // source of truth for the live process and the queued snapshot is durable.
-      try {
-        const filePath = path.join(__dirname, 'auction_state.json');
-        await fs.promises.writeFile(filePath, snapshot.json, 'utf-8');
-      } catch {}
-
-      if (supabase) {
         try {
-          const { error } = await supabase.from('users').upsert({
-            username: '__auction_state__',
-            password: snapshot.json,
-            role: 'system'
-          }, { onConflict: 'username' });
-          if (error) {
-            console.error('[STATE] Supabase upsert error:', error.message);
-          } else {
-            persistedStateRevision = Math.max(persistedStateRevision, snapshot.revision);
+          const filePath = path.join(__dirname, 'auction_state.json');
+          await fs.promises.writeFile(filePath, snapshot.json, 'utf-8');
+        } catch {}
+
+        if (supabase) {
+          try {
+            const { error } = await supabase.from('users').upsert({
+              username: '__auction_state__',
+              password: snapshot.json,
+              role: 'system'
+            }, { onConflict: 'username' });
+            if (error) {
+              console.error('[STATE] Supabase upsert error:', error.message);
+            } else {
+              persistedStateRevision = Math.max(persistedStateRevision, snapshot.revision);
+            }
+          } catch (e) {
+            console.error('[STATE] Supabase save error:', e);
           }
-        } catch (e) {
-          console.error('[STATE] Supabase save error:', e);
+        } else {
+          persistedStateRevision = Math.max(persistedStateRevision, snapshot.revision);
         }
-      } else {
-        persistedStateRevision = Math.max(persistedStateRevision, snapshot.revision);
+      }
+    } finally {
+      persistenceWorkerPromise = null;
+      if (pendingPersistence) {
+        await flushPersistenceQueue();
       }
     }
-  } finally {
-    persistenceWorkerRunning = false;
-    if (pendingPersistence) {
-      void flushPersistenceQueue();
-    }
-  }
+  })();
+
+  return persistenceWorkerPromise;
 }
 
 async function loadAuthoritativeState(): Promise<void> {
-  // Supabase is authoritative once available. The local file is only a bootstrap
-  // so the first screen can render while this remote read is in flight.
+  // Supabase is authoritative once available across serverless instances.
   if (supabase) {
     try {
       const { data } = await supabase
@@ -422,18 +423,23 @@ async function loadAuthoritativeState(): Promise<void> {
         .select('password')
         .eq('username', '__auction_state__')
         .single();
+      lastDbFetchTime = Date.now();
       if (data?.password) {
         const parsed = JSON.parse(data.password);
         if (parsed && Array.isArray(parsed.players) && Array.isArray(parsed.teams) && parsed.players.length > 0) {
-          auctionState = parsed;
-          auctionState.playerSets = INITIAL_SETS.map(s => ({
-            ...s,
-            status: (auctionState.playerSets?.find((ds: any) => ds.id === s.id)?.status ?? s.status)
-          }));
-          syncTeams();
-          syncPlayerCards();
-          cachedStateTimestamp = '';
-          cachedStateJson = '';
+          const incomingTs = Date.parse(parsed.lastUpdated) || 0;
+          const currentTs = Date.parse(auctionState.lastUpdated) || 0;
+          if (!stateLoadedFromDb || incomingTs >= currentTs) {
+            auctionState = parsed;
+            auctionState.playerSets = INITIAL_SETS.map(s => ({
+              ...s,
+              status: (auctionState.playerSets?.find((ds: any) => ds.id === s.id)?.status ?? s.status)
+            }));
+            syncTeams();
+            syncPlayerCards();
+            cachedStateTimestamp = '';
+            cachedStateJson = '';
+          }
           stateLoadedFromDb = true;
           return;
         }
@@ -444,12 +450,16 @@ async function loadAuthoritativeState(): Promise<void> {
   }
 
   if (localBootstrapLoaded) {
+    lastDbFetchTime = Date.now();
     stateLoadedFromDb = true;
   }
 }
 
-async function ensureStateLoaded(waitForAuthoritative = false): Promise<void> {
-  if (stateLoadedFromDb) return;
+async function ensureStateLoaded(forceRefresh = false): Promise<void> {
+  const now = Date.now();
+  if (!forceRefresh && stateLoadedFromDb && now - lastDbFetchTime < DB_CACHE_TTL_MS) {
+    return;
+  }
 
   if (!authoritativeLoadPromise) {
     authoritativeLoadPromise = loadAuthoritativeState().finally(() => {
@@ -457,9 +467,9 @@ async function ensureStateLoaded(waitForAuthoritative = false): Promise<void> {
     });
   }
 
-  // GETs can use the local bootstrap immediately. Mutations wait so the first
-  // auction action cannot write over a newer Supabase state.
-  if (localBootstrapLoaded && !waitForAuthoritative) {
+  // On initial uncached GET, if local bootstrap is ready, allow fast render while hydrating;
+  // once running or on forced refreshes (mutations / expired TTL), wait for Supabase.
+  if (!forceRefresh && !stateLoadedFromDb && localBootstrapLoaded) {
     void authoritativeLoadPromise;
     return;
   }
@@ -467,7 +477,7 @@ async function ensureStateLoaded(waitForAuthoritative = false): Promise<void> {
   await authoritativeLoadPromise;
 }
 
-function persistState(): void {
+async function persistState(): Promise<void> {
   const previousTimestamp = Date.parse(auctionState.lastUpdated) || 0;
   auctionState.lastUpdated = new Date(Math.max(Date.now(), previousTimestamp + 1)).toISOString();
   localStateRevision += 1;
@@ -476,7 +486,8 @@ function persistState(): void {
   const stateJson = JSON.stringify(auctionState);
 
   pendingPersistence = { revision: localStateRevision, json: stateJson };
-  void flushPersistenceQueue();
+  await flushPersistenceQueue();
+  lastDbFetchTime = Date.now();
 }
 
 // Sequential lot forward finder (maintains set order without improper jumpy switching)
@@ -523,8 +534,8 @@ function getPrevUpcomingPlayer(fromId: string | null): Player | null {
   return auctionState.players.find((p) => p.status === 'upcoming') || null;
 }
 
-function broadcastStateUpdate(): void {
-  persistState();
+async function broadcastStateUpdate(): Promise<void> {
+  await persistState();
   broadcast('STATE_UPDATE', auctionState);
 }
 
@@ -1345,8 +1356,8 @@ app.get('/api/state', async (req: Request, res: Response) => {
     await ensureStateLoaded(true);
     const { playerId, newTeamId, newSoldPrice } = req.body;
     const player = auctionState.players.find((p) => p.id === playerId);
-    if (!player || player.status !== 'sold' || !player.soldToTeamId) {
-      return res.status(400).json({ error: 'Only sold players can have sales edited' });
+    if (!player || (player.status !== 'sold' && player.status !== 'transferred') || !player.soldToTeamId) {
+      return res.status(400).json({ error: 'Only sold or transferred players can have sales edited' });
     }
 
     const oldTeamId = player.soldToTeamId;
@@ -1401,12 +1412,15 @@ app.get('/api/state', async (req: Request, res: Response) => {
       soldTimestamp: new Date().toISOString(),
     });
 
+    const wasAuctionSale = player.status === 'sold';
     player.soldPrice = newPrice;
     player.soldToTeamId = targetTeam.id;
     player.soldToTeamName = targetTeam.teamName;
-    player.originalSoldPrice = newPrice;
-    player.originalSoldToTeamId = targetTeam.id;
-    player.originalSoldToTeamName = targetTeam.teamName;
+    if (wasAuctionSale) {
+      player.originalSoldPrice = newPrice;
+      player.originalSoldToTeamId = targetTeam.id;
+      player.originalSoldToTeamName = targetTeam.teamName;
+    }
 
     // Log admin correction transaction
     const txCorrection: TransactionRecord = {
@@ -1425,7 +1439,7 @@ app.get('/api/state', async (req: Request, res: Response) => {
     auctionState.transactions.unshift(txCorrection);
 
     await broadcastStateUpdate();
-    res.json({ success: true, player, transactions: auctionState.transactions });
+    res.json({ success: true, player, transactions: auctionState.transactions, state: auctionState });
   });
 
   // TRANSFER MARKET: Admin executes a direct transfer between franchises when window is open
@@ -1499,8 +1513,10 @@ app.get('/api/state', async (req: Request, res: Response) => {
     toTeam.remainingBalance = Number((toTeam.remainingBalance - transferFee).toFixed(1));
     fromTeam.remainingBalance = Number((fromTeam.remainingBalance + transferFee).toFixed(1));
 
-    // 2. Move player between squads
-    fromTeam.boughtPlayers = fromTeam.boughtPlayers.filter((p) => p.playerId !== player.id);
+    // 2. Remove player from any existing squad (prevents duplicate ownership) and add to destination squad
+    for (const t of auctionState.teams) {
+      t.boughtPlayers = t.boughtPlayers.filter((p) => p.playerId !== player.id);
+    }
     toTeam.boughtPlayers.push({
       playerId: player.id,
       playerName: player.name,
@@ -1552,6 +1568,7 @@ app.get('/api/state', async (req: Request, res: Response) => {
       success: true,
       transaction: txTransfer,
       message: transferSummary,
+      state: auctionState,
     });
   });
 

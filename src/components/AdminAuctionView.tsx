@@ -82,7 +82,7 @@ export const AdminAuctionView: React.FC = () => {
   const [setupFeedback, setSetupFeedback] = useState<string | null>(null);
 
   const currentPlayer = state?.players.find((p) => p.id === state.currentPlayerId);
-  const soldPlayers = state?.players.filter((p) => p.status === 'sold') || [];
+  const soldPlayers = state?.players.filter((p) => p.status === 'sold' || p.status === 'transferred') || [];
   const upcomingPlayers = state?.players.filter((p) => p.status === 'upcoming') || [];
 
   const handleOpenSellModal = () => {
@@ -866,9 +866,16 @@ export const AdminAuctionView: React.FC = () => {
                         </td>
                         <td className="p-3 font-bold">{player.position}</td>
                         <td className="p-3">
-                          <span className="bg-[#FFF8E7] px-2 py-0.5 border border-black font-bold">
-                            {team ? team.teamName : 'Unknown'}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="bg-[#FFF8E7] px-2 py-0.5 border border-black font-bold">
+                              {team ? team.teamName : 'Unknown'}
+                            </span>
+                            {player.status === 'transferred' && (
+                              <span className="bg-[#00E5FF] text-black px-1.5 py-0.5 border border-black font-black text-[9px] uppercase">
+                                TRANSFERRED
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="p-3 text-right">${player.basePrice}M</td>
                         <td className="p-3 text-right font-black bg-[#FFD600]">

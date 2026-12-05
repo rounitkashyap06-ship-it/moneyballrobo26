@@ -225,7 +225,11 @@ export const PlayerSetsView: React.FC = () => {
                 <div className="mt-3 pt-2.5 border-t-2 border-black flex items-center justify-between font-mono text-xs">
                   <div>
                     <div className="text-[9px] text-black/60 font-black">
-                      {player.soldPrice ? 'SOLD PRICE' : 'BASE PRICE'}
+                      {player.status === 'transferred'
+                        ? 'TRANSFER FEE'
+                        : player.soldPrice
+                        ? 'SOLD PRICE'
+                        : 'BASE PRICE'}
                     </div>
                     <div className="font-black text-black">
                       £{player.soldPrice ?? player.basePrice}M
